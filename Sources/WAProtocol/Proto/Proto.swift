@@ -61,6 +61,12 @@ public struct ProtoMessage: Sendable {
 
     public func bool(_ number: Int) -> Bool? { uint(number).map { $0 != 0 } }
 
+    /// A `double` field (64 bits on the wire).
+    public func double(_ number: Int) -> Double? {
+        if case .fixed64(let bits) = fields.last(where: { $0.number == number })?.value { return Double(bitPattern: bits) }
+        return nil
+    }
+
     public func bytes(_ number: Int) -> Data? {
         if case .bytes(let data) = last(number) { return data }
         return nil
@@ -199,6 +205,8 @@ public struct ProtoWriter: Sendable {
         key(number, 1)
         for shift in stride(from: 0, to: 64, by: 8) { data.append(UInt8(truncatingIfNeeded: value >> UInt64(shift))) }
     }
+
+    public mutating func double(_ number: Int, _ value: Double?) { fixed64(number, value.map(\.bitPattern)) }
 
     /// Fields already on the wire (an unknown message passed through, or one built elsewhere).
     public mutating func raw(_ encoded: Data) { data.append(encoded) }

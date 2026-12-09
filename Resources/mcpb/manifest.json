@@ -1,0 +1,48 @@
+{
+  "$schema": "https://raw.githubusercontent.com/anthropics/mcpb/main/dist/mcpb-manifest-v0.3.schema.json",
+  "manifest_version": "0.3",
+  "name": "whatsapp-mcp",
+  "display_name": "WhatsApp",
+  "version": "__VERSION__",
+  "description": "Read, search and answer your WhatsApp chats from this Mac, linked to your phone like WhatsApp Web. You approve what gets sent.",
+  "long_description": "WhatsApp MCP links this Mac to your WhatsApp account as a linked device, the way WhatsApp Web does, and keeps a copy of your chats on the Mac. Claude reads and searches that copy in milliseconds, and sends messages, files and reactions through the link. By default every send waits for your OK in the WhatsApp MCP menu bar app, which also shows the code to scan with your phone. This is an unofficial client: WhatsApp does not support third-party linked devices and may restrict accounts that use them.",
+  "author": {
+    "name": "Mickael Palma",
+    "url": "https://github.com/mp-consulting"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mp-consulting/whatsapp-mcp"
+  },
+  "homepage": "https://github.com/mp-consulting/whatsapp-mcp",
+  "documentation": "https://github.com/mp-consulting/whatsapp-mcp#readme",
+  "support": "https://github.com/mp-consulting/whatsapp-mcp/issues",
+  "icon": "icon.png",
+  "server": {
+    "type": "binary",
+    "entry_point": "server/whatsapp-mcp",
+    "mcp_config": {
+      "command": "${__dirname}/server/whatsapp-mcp",
+      "args": [],
+      "env": {
+        "WHATSAPP_MCP_READ_ONLY": "${user_config.read_only}",
+        "WHATSAPP_MCP_COMMIT": "__COMMIT__.mcpb"
+      }
+    }
+  },
+  "tools": __TOOLS__,
+  "keywords": ["whatsapp", "messaging", "chat", "macos", "productivity"],
+  "license": "MIT",
+  "compatibility": {
+    "platforms": ["darwin"]
+  },
+  "user_config": {
+    "read_only": {
+      "type": "boolean",
+      "title": "Read-only",
+      "description": "Only reading tools: no sending, reacting, editing, deleting or marking as read.",
+      "default": false,
+      "required": false
+    }
+  }
+}

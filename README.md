@@ -1,0 +1,126 @@
+<p align="center"><img src="docs/images/icon.png" width="128" height="128" alt="WhatsApp MCP icon"></p>
+
+<h1 align="center">WhatsApp MCP</h1>
+
+An [MCP](https://modelcontextprotocol.io) server that lets Claude read, search and answer your WhatsApp chats from
+your Mac, with a menu bar app where you link your phone and approve what gets sent. Written in Swift, no other
+runtime needed.
+
+> [!WARNING]
+> This is an unofficial client. It links to your account the way WhatsApp Web does, but WhatsApp does not allow
+> third-party linked devices, and it can restrict or ban accounts that use them. Use it with an account you can
+> afford to lose access to, and do not use it for bulk or automated messaging. Not affiliated with WhatsApp or Meta.
+
+## How it works
+
+```
+WhatsApp servers ⇄ daemon (whatsapp-mcp daemon) → chats.sqlite ← MCP servers (one per client) ← Claude
+                        ↑ send, react, download …  ─────────────────┘
+```
+
+- **Link once.** The menu bar app (or `whatsapp-mcp link`) shows a QR code; scan it with WhatsApp › Settings ›
+  Linked devices. The phone then shares recent history, and every message after that arrives live.
+- **One daemon holds the connection** and writes what it receives to a SQLite database on this Mac, with a
+  full-text index. It starts with the app, or when a client first needs it.
+- **Reads are local.** Listing chats and searching years of messages takes milliseconds and works offline.
+- **Sends go through the daemon**, end-to-end encrypted like any WhatsApp message, after you approve them.
+
+## Install
+
+Build from source (macOS 14 or later, Xcode 26):
+
+```sh
+Scripts/build-app.sh --install     # builds, signs, copies to ~/Applications and opens the app
+```
+
+Then, in the menu bar app:
+
+1. **WhatsApp** tab › *Link…*, and scan the code with your phone.
+2. **Claude** tab › *Connect* for Claude Code and/or the Claude app.
+
+Or from a terminal: `whatsapp-mcp link`, then `whatsapp-mcp install`.
+
+## What Claude can do
+
+| | Tools |
+|---|---|
+| Read | `list_chats`, `get_messages`, `get_message`, `search_messages`, `find_contact`, `get_group` |
+| Overview | `unread_overview`, `needs_response`, `awaiting_reply`, `chat_statistics`, `wait_for_message`, `whatsapp_status` |
+| Send | `send_message`, `send_file`, `send_location`, `edit_message` |
+| Change | `react_to_message`, `mark_read`, `delete_message` |
+| Files | `save_attachment`, `export_chat`, `check_numbers` |
+
+Search understands words, a sender, a chat, a period and a kind (`document`, `image`, `link`, `voice`…). Photos,
+videos, documents and voice notes are downloaded when you ask to save them.
+
+**Several numbers.** Link as many as you have (*Link another number…* in the app, or `whatsapp-mcp accounts add Work`).
+Each keeps its own chats. Every tool takes `account`; reading defaults to the first number, and sending always asks
+which one when there are several.
+
+Not there yet: creating or managing groups, status updates, calls, and muting or archiving chats. Contact names
+come from what the phone shares (chat names and the names people set for themselves).
+
+## Skills
+
+Seven Claude skills ship with the server (`whatsapp-mcp skills install`, or the app's Claude tab):
+
+| Skill | What it does |
+|---|---|
+| `/whatsapp-catch-up` | What you missed: unread chats summarized, most important first |
+| `/whatsapp-reply-writer` | Drafts replies in your voice after reading the conversation |
+| `/whatsapp-follow-up` | Finds people who never answered and drafts short nudges |
+| `/whatsapp-research` | Answers questions from your chats, quoting the messages |
+| `/whatsapp-group-digest` | Summarizes a busy group: decisions, questions for you, dates |
+| `/whatsapp-files` | Finds and saves the photos, documents and voice notes people sent |
+| `/whatsapp-weekly-report` | Who you talked to, what is still open, where the noise is |
+
+## You stay in control
+
+- **Sending asks first.** By default every message, file, edit and location waits for your OK in the menu bar app,
+  which shows the recipient and the text. You can switch to *send right away* or *never* in Settings.
+- **Reading never marks as read.** Blue ticks are only sent by `mark_read`.
+- **Read-only mode**: `whatsapp-mcp --read-only` offers only the reading tools.
+- **Files**: saving and sending are limited to the folders you allow, and never touch keys, credentials or other
+  apps' data.
+- **Your data stays on the Mac.** Chats and the account's keys are in
+  `~/Library/Application Support/whatsapp-mcp`, readable only by your user. Nothing is sent anywhere except to
+  WhatsApp, and to the AI client you ask.
+- **Unlink any time**: Settings › Linked phone, `whatsapp-mcp unlink [--erase]`, or from the phone's Linked devices.
+
+## claude.ai and your phone
+
+With Settings › Remote access on, the app serves MCP over HTTP with OAuth, for claude.ai through a tunnel you
+run. See [docs/remote.md](docs/remote.md).
+
+## Command line
+
+```
+whatsapp-mcp [--read-only] [--write-dir DIR]... [--attach-dir DIR]...   serve MCP over stdio
+whatsapp-mcp link | unlink [--erase] | status | daemon        (each takes --account NAME)
+whatsapp-mcp accounts [add LABEL | rename ID LABEL | remove ID]
+whatsapp-mcp doctor
+whatsapp-mcp install | uninstall [claude-code | claude-desktop | all]
+whatsapp-mcp skills [list | install | uninstall | export DIR]
+whatsapp-mcp call <tool> ['{"json":"arguments"}']
+whatsapp-mcp remote [--port N] [--listen ADDRESS] [--address URL]
+```
+
+## Development
+
+```sh
+swift build --scratch-path ~/Library/Caches/whatsapp-mcp-build
+swift test  --scratch-path ~/Library/Caches/whatsapp-mcp-build
+WHATSAPP_MCP_SUPPORT_DIR=/tmp/wa-demo whatsapp-mcp demo    # made-up chats to try the tools on
+```
+
+Tests never touch a real account. See [CLAUDE.md](CLAUDE.md) for the layout and the rules.
+
+## Credits
+
+The protocol layer (`Sources/WAProtocol`) is a Swift port that follows
+[whatsmeow](https://github.com/tulir/whatsmeow) (MPL-2.0) for the wire format, and the Signal protocol's public
+specifications. The MCP side uses the [Swift MCP SDK](https://github.com/modelcontextprotocol/swift-sdk).
+
+## License
+
+MIT, except where a file says otherwise.

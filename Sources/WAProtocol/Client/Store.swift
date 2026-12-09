@@ -30,6 +30,10 @@ public protocol WAStore: Sendable {
     func lid(forPhone phone: JID) throws -> JID?
 
     func saveAppStateKey(id: Data, key: Data) throws
+
+    /// The token a contact issued, which WhatsApp wants on messages to them.
+    func savePrivacyToken(user: JID, token: Data, date: Date) throws
+    func privacyToken(user: JID) throws -> (token: Data, date: Date)?
     func appStateKey(id: Data) throws -> Data?
 }
 
@@ -44,6 +48,7 @@ public final class MemoryWAStore: WAStore, @unchecked Sendable {
     private var lidToPhone: [JID: JID] = [:]
     private var phoneToLID: [JID: JID] = [:]
     private var appStateKeys: [Data: Data] = [:]
+    private var privacyTokens: [JID: (token: Data, date: Date)] = [:]
 
     public init() {}
 
@@ -56,6 +61,7 @@ public final class MemoryWAStore: WAStore, @unchecked Sendable {
             sessions = [:]
             preKeys = [:]
             senderKeys = [:]
+            privacyTokens = [:]
             appStateKeys = [:]
         }
     }
@@ -93,6 +99,9 @@ public final class MemoryWAStore: WAStore, @unchecked Sendable {
     }
     public func phone(forLID lid: JID) throws -> JID? { lock.withLock { lidToPhone[lid] } }
     public func lid(forPhone phone: JID) throws -> JID? { lock.withLock { phoneToLID[phone] } }
+
+    public func savePrivacyToken(user: JID, token: Data, date: Date) throws { lock.withLock { privacyTokens[user] = (token, date) } }
+    public func privacyToken(user: JID) throws -> (token: Data, date: Date)? { lock.withLock { privacyTokens[user] } }
 
     public func saveAppStateKey(id: Data, key: Data) throws { lock.withLock { appStateKeys[id] = key } }
     public func appStateKey(id: Data) throws -> Data? { lock.withLock { appStateKeys[id] } }

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.mp-consulting/whatsapp-mcp",
+  "title": "WhatsApp",
+  "description": "Read, search and answer WhatsApp chats from a Mac linked to your phone; you approve what is sent",
+  "repository": {
+    "url": "https://github.com/mp-consulting/whatsapp-mcp",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/mp-consulting/whatsapp-mcp",
+  "version": "__VERSION__",
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/mp-consulting/whatsapp-mcp/releases/download/v__VERSION__/WhatsAppMCP-__VERSION__.mcpb",
+      "version": "__VERSION__",
+      "fileSha256": "__SHA256__",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

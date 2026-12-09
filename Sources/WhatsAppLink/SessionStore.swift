@@ -1,0 +1,167 @@
+import Foundation
+import WAProtocol
+import WhatsAppStore
+
+/// The linked device's keys and Signal sessions, in a SQLite file only this user can read.
+public final class SessionStore: WAStore, @unchecked Sendable {
+    private let db: SQLiteConnection
+    private let lock = NSLock()
+
+    public init(path: String) throws {
+        let folder = (path as NSString).deletingLastPathComponent
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        db = try SQLiteConnection(path: path, readOnly: false, create: true)
+        try db.execute(
+            """
+            PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
+            CREATE TABLE IF NOT EXISTS device(id INTEGER PRIMARY KEY CHECK (id = 1), json BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS identities(address TEXT PRIMARY KEY, key BLOB NOT NULL) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS sessions(address TEXT PRIMARY KEY, record BLOB NOT NULL) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS pre_keys(id INTEGER PRIMARY KEY, key BLOB NOT NULL, uploaded INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS sender_keys(group_id TEXT NOT NULL, sender TEXT NOT NULL, record BLOB NOT NULL,
+                PRIMARY KEY(group_id, sender)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS lid_map(lid TEXT PRIMARY KEY, phone TEXT NOT NULL) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS lid_map_phone ON lid_map(phone);
+            CREATE TABLE IF NOT EXISTS app_state_keys(id BLOB PRIMARY KEY, key BLOB NOT NULL) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS privacy_tokens(user TEXT PRIMARY KEY, token BLOB NOT NULL, ts INTEGER NOT NULL) WITHOUT ROWID;
+            """)
+        for suffix in ["", "-wal", "-shm"] { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path + suffix) }
+    }
+
+    private func locked<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+
+    public func loadDevice() throws -> Device? {
+        try locked {
+            guard let data = try db.first("SELECT json FROM device WHERE id = 1", [], { $0.data(0) }) ?? nil else { return nil }
+            return try JSONDecoder().decode(Device.self, from: data)
+        }
+    }
+
+    public func saveDevice(_ device: Device) throws {
+        let data = try JSONEncoder().encode(device)
+        try locked { try db.run("INSERT OR REPLACE INTO device(id, json) VALUES (1, ?)", [.blob(data)]) }
+    }
+
+    public func reset() throws {
+        try locked {
+            try db.execute(
+                """
+                DELETE FROM device; DELETE FROM identities; DELETE FROM sessions; DELETE FROM pre_keys; DELETE FROM sender_keys;
+                DELETE FROM lid_map; DELETE FROM app_state_keys; DELETE FROM privacy_tokens;
+                """)
+        }
+    }
+
+    public func saveIdentity(address: String, key: Data) throws {
+        try locked { try db.run("INSERT OR REPLACE INTO identities(address, key) VALUES (?, ?)", [.text(address), .blob(key)]) }
+    }
+
+    public func identity(address: String) throws -> Data? {
+        try locked { try db.first("SELECT key FROM identities WHERE address = ?", [.text(address)], { $0.data(0) }) ?? nil }
+    }
+
+    public func session(address: String) throws -> Data? {
+        try locked { try db.first("SELECT record FROM sessions WHERE address = ?", [.text(address)], { $0.data(0) }) ?? nil }
+    }
+
+    public func saveSession(address: String, record: Data) throws {
+        try locked { try db.run("INSERT OR REPLACE INTO sessions(address, record) VALUES (?, ?)", [.text(address), .blob(record)]) }
+    }
+
+    public func deleteSession(address: String) throws {
+        try locked { try db.run("DELETE FROM sessions WHERE address = ?", [.text(address)]) }
+    }
+
+    public func savePreKeys(_ keys: [(id: UInt32, privateKey: Data)]) throws {
+        try locked {
+            try db.transaction {
+                for key in keys {
+                    try db.run("INSERT OR REPLACE INTO pre_keys(id, key, uploaded) VALUES (?, ?, 0)", [.int(Int64(key.id)), .blob(key.privateKey)])
+                }
+            }
+        }
+    }
+
+    public func preKey(id: UInt32) throws -> Data? {
+        try locked { try db.first("SELECT key FROM pre_keys WHERE id = ?", [.int(Int64(id))], { $0.data(0) }) ?? nil }
+    }
+
+    public func removePreKey(id: UInt32) throws {
+        try locked { try db.run("DELETE FROM pre_keys WHERE id = ?", [.int(Int64(id))]) }
+    }
+
+    public func markPreKeysUploaded(upTo id: UInt32) throws {
+        try locked { try db.run("UPDATE pre_keys SET uploaded = 1 WHERE id <= ?", [.int(Int64(id))]) }
+    }
+
+    public func unuploadedPreKeys() throws -> [(id: UInt32, privateKey: Data)] {
+        try locked {
+            try db.all("SELECT id, key FROM pre_keys WHERE uploaded = 0 ORDER BY id", []) { (id: UInt32($0.int(0)), privateKey: $0.data(1) ?? Data()) }
+        }
+    }
+
+    public func uploadedPreKeyCount() throws -> Int {
+        try locked { Int(try db.scalarInt("SELECT COUNT(*) FROM pre_keys WHERE uploaded = 1") ?? 0) }
+    }
+
+    public func senderKey(group: String, sender: String) throws -> Data? {
+        try locked {
+            try db.first("SELECT record FROM sender_keys WHERE group_id = ? AND sender = ?", [.text(group), .text(sender)], { $0.data(0) }) ?? nil
+        }
+    }
+
+    public func saveSenderKey(group: String, sender: String, record: Data) throws {
+        try locked {
+            try db.run("INSERT OR REPLACE INTO sender_keys(group_id, sender, record) VALUES (?, ?, ?)", [.text(group), .text(sender), .blob(record)])
+        }
+    }
+
+    /// Called when a hidden id is matched to a phone number for the first time.
+    public var onNewMapping: (@Sendable (_ lid: JID, _ phone: JID) -> Void)?
+
+    public func saveLIDMapping(lid: JID, phone: JID) throws {
+        let isNew = try locked { () -> Bool in
+            let known = try db.first("SELECT phone FROM lid_map WHERE lid = ?", [.text(lid.description)], { $0.string(0) })
+            guard known != phone.description else { return false }
+            try db.run("INSERT OR REPLACE INTO lid_map(lid, phone) VALUES (?, ?)", [.text(lid.description), .text(phone.description)])
+            return true
+        }
+        if isNew { onNewMapping?(lid, phone) }
+    }
+
+    public func phone(forLID lid: JID) throws -> JID? {
+        try locked { try db.first("SELECT phone FROM lid_map WHERE lid = ?", [.text(lid.description)], { JID($0.string(0)) }) ?? nil }
+    }
+
+    public func lid(forPhone phone: JID) throws -> JID? {
+        try locked { try db.first("SELECT lid FROM lid_map WHERE phone = ?", [.text(phone.description)], { JID($0.string(0)) }) ?? nil }
+    }
+
+    public func saveAppStateKey(id: Data, key: Data) throws {
+        try locked { try db.run("INSERT OR REPLACE INTO app_state_keys(id, key) VALUES (?, ?)", [.blob(id), .blob(key)]) }
+    }
+
+    public func appStateKey(id: Data) throws -> Data? {
+        try locked { try db.first("SELECT key FROM app_state_keys WHERE id = ?", [.blob(id)], { $0.data(0) }) ?? nil }
+    }
+
+    public func savePrivacyToken(user: JID, token: Data, date: Date) throws {
+        try locked {
+            try db.run(
+                "INSERT OR REPLACE INTO privacy_tokens(user, token, ts) VALUES (?, ?, ?)",
+                [.text(user.description), .blob(token), .int(Int64(date.timeIntervalSince1970))])
+        }
+    }
+
+    public func privacyToken(user: JID) throws -> (token: Data, date: Date)? {
+        try locked {
+            try db.first("SELECT token, ts FROM privacy_tokens WHERE user = ?", [.text(user.description)]) {
+                (token: $0.data(0) ?? Data(), date: Date(timeIntervalSince1970: TimeInterval($0.int(1))))
+            }
+        }
+    }
+}

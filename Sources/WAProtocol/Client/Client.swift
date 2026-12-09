@@ -53,6 +53,17 @@ public actor WAClient {
     private var idCounter: UInt64 = 0
     private var runTask: Task<Void, Never>?
     var serverTimeOffset: TimeInterval = 0
+    var deviceCache: [JID: [JID]] = [:]
+    var groupCache: [JID: GroupInfo] = [:]
+    var mediaConnection: MediaConnection?
+    /// Plaintexts of what was sent lately, to encrypt again for a device that asks (a retry receipt).
+    var recentSent: [String: (to: JID, message: Data)] = [:]
+    var recentSentOrder: [String] = []
+    var retryCounts: [String: Int] = [:]
+    /// The devices that already hold this device's sender key for a group (since this launch).
+    var senderKeyRecipients: [JID: Set<JID>] = [:]
+    /// The address each person's chat last arrived under (their number, or their hidden id).
+    var chatAddress: [JID: JID] = [:]
 
     public init(store: any WAStore, identity: ClientIdentity = ClientIdentity(), log: @escaping @Sendable (String) -> Void = { _ in }) throws {
         self.store = store
@@ -86,6 +97,12 @@ public actor WAClient {
         guard runTask == nil else { return }
         wantsConnection = true
         runTask = Task { await self.run() }
+    }
+
+    /// Drops the connection and makes a new one.
+    public func reconnect() {
+        expectedDisconnect = true
+        closeSocket(reason: "restarting")
     }
 
     public func stop() {

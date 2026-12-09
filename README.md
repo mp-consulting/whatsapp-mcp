@@ -27,7 +27,17 @@ WhatsApp servers ⇄ daemon (whatsapp-mcp daemon) → chats.sqlite ← MCP serve
 
 ## Install
 
-Build from source (macOS 14 or later, Xcode 26):
+With [Homebrew](https://brew.sh) (macOS 14 or later):
+
+```sh
+brew install --cask mp-consulting/tap/whatsapp-mcp
+```
+
+Or download `WhatsAppMCP-<version>.dmg` from the [latest release](https://github.com/mp-consulting/whatsapp-mcp/releases/latest)
+and drag the app to Applications. Both are signed and notarized. In the Claude app you can also install the
+`.mcpb` extension from the same page.
+
+Or build from source (Xcode 26):
 
 ```sh
 Scripts/build-app.sh --install     # builds, signs, copies to ~/Applications and opens the app
@@ -35,7 +45,7 @@ Scripts/build-app.sh --install     # builds, signs, copies to ~/Applications and
 
 Then, in the menu bar app:
 
-1. **WhatsApp** tab › *Link…*, and scan the code with your phone.
+1. **Chats** tab › *Link…*, and scan the code with your phone.
 2. **Claude** tab › *Connect* for Claude Code and/or the Claude app.
 
 Or from a terminal: `whatsapp-mcp link`, then `whatsapp-mcp install`.

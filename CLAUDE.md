@@ -67,6 +67,10 @@ WHATSAPP_MCP_SUPPORT_DIR=<empty dir> whatsapp-mcp demo    # demo chats; then `ca
 - Tool output is compact JSON (`JSON.obj`, keys in a deliberate order, false/empty fields omitted).
 - The server must start before a phone is linked: the store opens lazily and errors say what to do.
 - Skills may only mention tools and parameters that exist (`SkillTests.skillsOnlyReferenceRealTools`).
+- **Conventional Commits.** Commit subjects and pull request titles are `type(scope): summary` in the imperative,
+  lower case, no full stop, at most 72 characters. Types: `feat`, `fix`, `docs`, `refactor`, `perf`, `test`, `build`,
+  `ci`, `chore`. The scope is optional and names the area (`protocol`, `store`, `daemon`, `tools`, `app`, `skills`,
+  `remote`, `release`). A breaking change gets `!` after the type or scope and a `BREAKING CHANGE:` footer.
 - **No Claude attribution in git.** Commit messages and pull request descriptions carry no `Co-Authored-By: Claude`
   trailer and no "Generated with Claude Code" line.
 - The token dictionary (`Binary/Token.swift`) is WhatsApp's own and must stay byte-exact; one entry looks like a

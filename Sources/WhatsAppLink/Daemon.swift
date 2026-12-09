@@ -541,6 +541,8 @@ public actor LinkDaemon {
         }
         let members = try people(params, "members")
         let info = try await groupCall { try await self.client.createGroup(name: name, participants: members) }
+        let session = self.session
+        let ingest = self.ingest
         // The group exists from here on: a local write that fails must not make this look like a failure.
         do {
             try ingest.group(info)
@@ -549,8 +551,6 @@ public actor LinkDaemon {
             log("storing a new group failed: \(error)")
         }
         let joined = Set(info.participants.map { ingest.canonical($0.phone ?? $0.jid) })
-        let session = self.session
-        let ingest = self.ingest
         let missing = Self.notAdded(
             members, to: info.participants, canonical: { ingest.canonical($0) }, lid: { (try? session.lid(forPhone: $0)) ?? nil },
             phone: { (try? session.phone(forLID: $0)) ?? nil })

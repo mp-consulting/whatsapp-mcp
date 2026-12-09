@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 (2026-12-09)
 
 - `update_group_members` also makes members admins and plain members again (`promote`, `demote`).
 - New tool `group_invite_link`: the link to join a group, for people who only accept invitations; `reset` replaces it

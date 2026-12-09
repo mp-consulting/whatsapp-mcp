@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Contact names come from the phone's address book (app state sync), and follow when a contact is added, renamed or
+  removed there. People are found by the name you saved them under, not only the name they chose.
+- `build-app.sh --install` restarts the daemon of every linked number, not only the first.
+
 ## 0.1.0 (2026-12-09)
 
 First version.

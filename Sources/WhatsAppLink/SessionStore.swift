@@ -23,6 +23,7 @@ public final class SessionStore: WAStore, @unchecked Sendable {
             CREATE TABLE IF NOT EXISTS lid_map(lid TEXT PRIMARY KEY, phone TEXT NOT NULL) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS lid_map_phone ON lid_map(phone);
             CREATE TABLE IF NOT EXISTS app_state_keys(id BLOB PRIMARY KEY, key BLOB NOT NULL) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS app_state_versions(name TEXT PRIMARY KEY, version INTEGER NOT NULL) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS privacy_tokens(user TEXT PRIMARY KEY, token BLOB NOT NULL, ts INTEGER NOT NULL) WITHOUT ROWID;
             """)
         for suffix in ["", "-wal", "-shm"] { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path + suffix) }
@@ -51,7 +52,7 @@ public final class SessionStore: WAStore, @unchecked Sendable {
             try db.execute(
                 """
                 DELETE FROM device; DELETE FROM identities; DELETE FROM sessions; DELETE FROM pre_keys; DELETE FROM sender_keys;
-                DELETE FROM lid_map; DELETE FROM app_state_keys; DELETE FROM privacy_tokens;
+                DELETE FROM lid_map; DELETE FROM app_state_keys; DELETE FROM app_state_versions; DELETE FROM privacy_tokens;
                 """)
         }
     }
@@ -147,6 +148,16 @@ public final class SessionStore: WAStore, @unchecked Sendable {
 
     public func appStateKey(id: Data) throws -> Data? {
         try locked { try db.first("SELECT key FROM app_state_keys WHERE id = ?", [.blob(id)], { $0.data(0) }) ?? nil }
+    }
+
+    public func appStateVersion(collection: String) throws -> UInt64? {
+        try locked { try db.first("SELECT version FROM app_state_versions WHERE name = ?", [.text(collection)], { UInt64($0.int(0)) }) }
+    }
+
+    public func saveAppStateVersion(collection: String, version: UInt64) throws {
+        try locked {
+            try db.run("INSERT OR REPLACE INTO app_state_versions(name, version) VALUES (?, ?)", [.text(collection), .int(Int64(version))])
+        }
     }
 
     public func savePrivacyToken(user: JID, token: Data, date: Date) throws {

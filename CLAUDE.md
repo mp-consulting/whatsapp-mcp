@@ -90,8 +90,12 @@ WHATSAPP_MCP_SUPPORT_DIR=<empty dir> whatsapp-mcp demo    # demo chats; then `ca
   device (`senderKeyRecipients`).
 - Undecryptable messages get a retry receipt (up to 5); peers that ask us to resend get the message from `recentSent`.
 - Media is AES-CBC + HMAC with keys derived (HKDF) from a per-file media key; the servers drop files after a while.
-- Not implemented: app state sync (contact names from the phone's address book, mute/archive/pin changes made
-  elsewhere), issuing privacy tokens, group management, calls, status, newsletters.
+- App state sync (`Client/AppState.swift`) reads one collection, `critical_unblock_low` (the phone's address book):
+  a snapshot the first time, then patches, at each login and on a `server_sync` notification. Each mutation's value
+  and index MACs are checked; the collection hashes (LTHash, snapshot and patch MACs) are not. Missing keys are
+  asked of the phone (a peer message), at most once a day each. Names land in `contacts.saved_name`.
+- Not implemented: the other app state collections (mute/archive/pin changes made elsewhere), writing app state,
+  issuing privacy tokens, group management, calls, status, newsletters.
 - **Untested against a live account so far** beyond receiving QR codes: pairing, decryption, sending, history sync
   and media are written from the reference and unit-tested on both ends in memory only.
 

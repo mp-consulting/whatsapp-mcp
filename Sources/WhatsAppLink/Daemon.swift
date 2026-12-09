@@ -117,6 +117,15 @@ public actor LinkDaemon {
         case .offlineSyncCompleted: break
         case .contactsChanged:
             Task { await self.refreshGroups() }
+        case .contacts(let contacts):
+            do {
+                try ingest.contacts(contacts)
+                log("address book: \(contacts.count) contacts updated")
+            } catch {
+                log("storing contact names failed: \(error)")
+                // The client has already moved past these: have it read the address book from the start next time.
+                Task { await self.client.forgetContactsVersion() }
+            }
         }
     }
 

@@ -35,6 +35,9 @@ public protocol WAStore: Sendable {
     func savePrivacyToken(user: JID, token: Data, date: Date) throws
     func privacyToken(user: JID) throws -> (token: Data, date: Date)?
     func appStateKey(id: Data) throws -> Data?
+    /// How far an app state collection has been read (nil: never).
+    func appStateVersion(collection: String) throws -> UInt64?
+    func saveAppStateVersion(collection: String, version: UInt64) throws
 }
 
 /// A store that lives in memory: tests and one-off runs.
@@ -48,6 +51,7 @@ public final class MemoryWAStore: WAStore, @unchecked Sendable {
     private var lidToPhone: [JID: JID] = [:]
     private var phoneToLID: [JID: JID] = [:]
     private var appStateKeys: [Data: Data] = [:]
+    private var appStateVersions: [String: UInt64] = [:]
     private var privacyTokens: [JID: (token: Data, date: Date)] = [:]
 
     public init() {}
@@ -63,6 +67,7 @@ public final class MemoryWAStore: WAStore, @unchecked Sendable {
             senderKeys = [:]
             privacyTokens = [:]
             appStateKeys = [:]
+            appStateVersions = [:]
         }
     }
 
@@ -105,4 +110,6 @@ public final class MemoryWAStore: WAStore, @unchecked Sendable {
 
     public func saveAppStateKey(id: Data, key: Data) throws { lock.withLock { appStateKeys[id] = key } }
     public func appStateKey(id: Data) throws -> Data? { lock.withLock { appStateKeys[id] } }
+    public func appStateVersion(collection: String) throws -> UInt64? { lock.withLock { appStateVersions[collection] } }
+    public func saveAppStateVersion(collection: String, version: UInt64) throws { lock.withLock { appStateVersions[collection] = version } }
 }

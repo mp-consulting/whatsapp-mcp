@@ -74,6 +74,25 @@ struct Ingest {
         }
     }
 
+    /// Names from the phone's address book. A contact with no name was removed there: its saved name goes.
+    func contacts(_ contacts: [SyncedContact]) throws {
+        for contact in contacts {
+            // The phone says which number a hidden id belongs to: remember it, so both file under the number.
+            guard let other = contact.otherJID, contact.jid.isLID != other.isLID else { continue }
+            let lid = contact.jid.isLID ? contact.jid : other
+            let phone = contact.jid.isLID ? other : contact.jid
+            if (try? session.phone(forLID: lid)) ?? nil == nil { try session.saveLIDMapping(lid: lid, phone: phone) }
+        }
+        try chats.write { db in
+            for contact in contacts {
+                let jid = canonical(contact.jid)
+                if contact.jid.isLID, jid != contact.jid.description { try db.mergeAddress(contact.jid.description, into: jid) }
+                let name = [contact.fullName, contact.firstName].compactMap { $0?.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
+                try db.setSavedName(jid, name)
+            }
+        }
+    }
+
     func receipt(_ receipt: Receipt) throws {
         let chat = receipt.chat.isGroup ? receipt.chat.description : canonical(receipt.chat)
         try chats.write { db in

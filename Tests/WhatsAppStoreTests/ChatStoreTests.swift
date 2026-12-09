@@ -140,6 +140,20 @@ import Testing
         #expect(try reader.counts().messages == 5)
         #expect(throws: (any Error).self) { try ChatStore(path: "/nonexistent/x.sqlite", readOnly: true) }
     }
+
+    @Test func theAddressBookNameWinsAndCanBeTakenAway() throws {
+        let store = try makeStore()
+        try store.write { try $0.setSavedName(ben, "Benoît Martin") }
+        #expect(store.contactName(ben) == "Benoît Martin")
+        try store.write { try $0.setSavedName(ben, nil) }
+        #expect(store.contactName(ben) == "Ben")
+        try store.write { try $0.setSavedName("33600000042@s.whatsapp.net", "Nouvelle") }
+        #expect(store.contactName("33600000042@s.whatsapp.net") == "Nouvelle")
+        // Taking a name from someone never stored leaves no empty contact behind.
+        let before = try store.contacts(limit: 500).count
+        try store.write { try $0.setSavedName("33600000077@s.whatsapp.net", nil) }
+        #expect(try store.contacts(limit: 500).count == before)
+    }
 }
 
 @Suite struct ChangeAuthorTests {

@@ -111,8 +111,12 @@ if [ "${1:-}" = "--install" ]; then
     mkdir -p "$HOME/Applications"
     rm -rf "$DEST"
     ditto "$APP" "$DEST"
-    # The daemon outlives the app: stop the old build's, the new app starts its own.
-    "$DEST/Contents/Helpers/WhatsApp MCP Server.app/Contents/MacOS/whatsapp-mcp" ipc stop >/dev/null 2>&1 || true
+    # The daemons outlive the app: stop the old build's (one per number), the new app starts its own.
+    CLI="$DEST/Contents/Helpers/WhatsApp MCP Server.app/Contents/MacOS/whatsapp-mcp"
+    "$CLI" ipc stop >/dev/null 2>&1 || true
+    for folder in "${WHATSAPP_MCP_SUPPORT_DIR:-$HOME/Library/Application Support/whatsapp-mcp}"/accounts/*/; do
+        [ -d "$folder" ] && "$CLI" --account "$(basename "$folder")" ipc stop >/dev/null 2>&1 || true
+    done
     open "$DEST"
     echo "Installed and launched $DEST"
 fi

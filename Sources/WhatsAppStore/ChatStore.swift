@@ -179,6 +179,16 @@ extension ChatStore.Writer {
             """, [.text(jid), clean(savedName), clean(pushName), clean(businessName)])
     }
 
+    /// The name the address book gives a person; nil takes it away (the contact was deleted on the phone).
+    public func setSavedName(_ jid: String, _ name: String?) throws {
+        guard let name, !name.isEmpty else {
+            try db.run("UPDATE contacts SET saved_name = NULL WHERE jid = ?", [.text(jid)])
+            return
+        }
+        try db.run(
+            "INSERT INTO contacts(jid, saved_name) VALUES (?1, ?2) ON CONFLICT(jid) DO UPDATE SET saved_name = ?2", [.text(jid), .text(name)])
+    }
+
     public func saveGroup(
         _ jid: String, subject: String, topic: String?, owner: String?, created: Date?, isAnnouncement: Bool, members: [(jid: String, isAdmin: Bool)]?
     ) throws {

@@ -68,7 +68,7 @@ Each keeps its own chats. Every tool takes `account`; reading defaults to the fi
 which one when there are several.
 
 Not there yet: creating or managing groups, status updates, calls, and muting or archiving chats. Contact names
-come from what the phone shares (chat names and the names people set for themselves).
+come from the phone's address book, then from the names people set for themselves.
 
 ## Skills
 

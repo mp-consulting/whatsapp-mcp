@@ -211,6 +211,8 @@ extension WAClient {
                     guard let id = key.message(1)?.bytes(1), let data = key.message(2)?.bytes(1) else { continue }
                     try store.saveAppStateKey(id: id, key: data)
                 }
+                // With its keys, the address book can be read (for the first time, or after asking for a key).
+                Task { await self.syncContacts() }
                 return
             }
             if control.has(8) || control.has(9) || control.has(16) || control.has(17) || control.has(23) { return }
@@ -332,6 +334,10 @@ extension WAClient {
                 let user = (from.isLID ? from.nonAD : (try? store.lid(forPhone: from.nonAD)) ?? from.nonAD)
                 try? store.savePrivacyToken(user: user, token: bytes, date: token.date("t") ?? Date())
             }
+        case "server_sync":
+            // The phone changed a collection (a contact was added or renamed).
+            let names = node.children(tagged: "collection").compactMap { $0.string("name") }
+            if names.contains(Self.contactsCollection) { Task { await self.syncContacts() } }
         case "account_sync":
             if node.child("devices") != nil, let own = device.id { deviceCache[own.nonAD] = nil }
             if let lid = device.lid { deviceCache[lid.nonAD] = nil }

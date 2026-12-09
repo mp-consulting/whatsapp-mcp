@@ -31,6 +31,8 @@ public enum WAEvent: Sendable {
     case historySync(ProtoMessage)
     case offlineSyncCompleted
     case contactsChanged
+    /// Names from the phone's address book: new, changed, or removed (no name).
+    case contacts([SyncedContact])
 }
 
 /// A linked-device connection to WhatsApp.
@@ -64,6 +66,10 @@ public actor WAClient {
     var senderKeyRecipients: [JID: Set<JID>] = [:]
     /// The address each person's chat last arrived under (their number, or their hidden id).
     var chatAddress: [JID: JID] = [:]
+    /// App state collections being fetched, and when each missing key was last asked of the phone.
+    var appStateSyncing: Set<String> = []
+    var appStateAgain: Set<String> = []
+    var appStateKeyRequests: [Data: Date] = [:]
 
     public init(store: any WAStore, identity: ClientIdentity = ClientIdentity(), log: @escaping @Sendable (String) -> Void = { _ in }) throws {
         self.store = store
@@ -323,6 +329,7 @@ public actor WAClient {
                 _ = try await self.sendIQ(namespace: "passive", type: "set", content: [Node("active")])
                 self.log("logged in")
                 self.emit(.connected)
+                await self.syncContacts()
             } catch {
                 self.log("login follow-up failed: \(error)")
             }

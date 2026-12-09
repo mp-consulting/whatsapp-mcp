@@ -62,7 +62,7 @@ come from what the phone shares (chat names and the names people set for themsel
 
 ## Skills
 
-Seven Claude skills ship with the server (`whatsapp-mcp skills install`, or the app's Claude tab):
+Thirteen Claude skills ship with the server (`whatsapp-mcp skills install`, or the app's Claude tab):
 
 | Skill | What it does |
 |---|---|
@@ -73,6 +73,12 @@ Seven Claude skills ship with the server (`whatsapp-mcp skills install`, or the 
 | `/whatsapp-group-digest` | Summarizes a busy group: decisions, questions for you, dates |
 | `/whatsapp-files` | Finds and saves the photos, documents and voice notes people sent |
 | `/whatsapp-weekly-report` | Who you talked to, what is still open, where the noise is |
+| `/whatsapp-plans` | Lists the plans, dates and places agreed in your chats |
+| `/whatsapp-meeting-prep` | Briefs you on a person before a call: last contact, what is open |
+| `/whatsapp-links` | Gathers the links, places and recommendations people sent, by topic |
+| `/whatsapp-money` | Works out who owes what from the amounts mentioned in a chat |
+| `/whatsapp-translate` | Translates a chat and drafts replies in the other person's language |
+| `/whatsapp-voice-notes` | Lists voice notes by sender and saves them (it cannot transcribe) |
 
 ## You stay in control
 

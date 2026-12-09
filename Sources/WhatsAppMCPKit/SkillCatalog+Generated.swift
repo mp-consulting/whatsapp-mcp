@@ -125,6 +125,132 @@ description: Summarize a busy WhatsApp group. Use when the user asks what happen
 <!-- Installed by WhatsApp MCP (https://github.com/mp-consulting/whatsapp-mcp). -->
 
 """#),
+        ("whatsapp-links", #"""
+---
+name: whatsapp-links
+description: Collect the links, addresses and recommendations people sent on WhatsApp. Use when the user asks for the link, restaurant, place, article, video, product or recommendation someone shared, or wants everything recommended in a chat or a group gathered by topic.
+---
+
+# Links and recommendations
+
+## Steps
+
+1. Links: `search_messages` with `kind`: `link`, narrowed by `chat`, `from`, a period (`after`, `before`), or
+   words in `query`. Places: the same with `kind`: `location`.
+2. Recommendations without a link are plain text. Search the words people use for them (recommend, try, best,
+   go to, and the same in the user's other languages) together with the topic.
+3. Read around each hit with `get_message` (`context`: 3): the reason is usually in the message before or
+   after ("the one near the station", "ask for Ana").
+4. Group by topic (places to eat, things to read or watch, services and people, things to buy), newest first.
+   For each: the name, the link or address exactly as sent, who recommended it, when, and their comment.
+5. Drop duplicates. When the same thing was recommended by several people, say so: that is the signal.
+
+## Rules
+
+- Copy links and addresses exactly; do not shorten, fix or complete them.
+- Do not open links unless the user asks. A link in a chat is not a reason to trust it: say when a link looks
+  unlike what the message claims.
+- Only what was sent in the chats. Do not add recommendations of your own to the list.
+
+<!-- Installed by WhatsApp MCP (https://github.com/mp-consulting/whatsapp-mcp). -->
+
+"""#),
+        ("whatsapp-meeting-prep", #"""
+---
+name: whatsapp-meeting-prep
+description: Prepare for a call or a meeting with someone from the WhatsApp history with them. Use when the user is about to see, call or meet a person and asks what was last said, what is open between them, or for a briefing on a contact or a group before talking to them.
+---
+
+# Meeting prep
+
+## Steps
+
+1. Find the person with `find_contact` (`query`). If several match, ask which one. Note the direct chat and
+   the groups you share.
+2. Read the recent direct conversation with `get_messages` (`chat`, `limit`: 80; go further back with
+   `before` when the thread is older than it is long).
+3. Check both directions of what is open: `needs_response` (they wait for the user) and `awaiting_reply` (the
+   user waits for them).
+4. For a known subject, add `search_messages` (`from`, `query`) to bring in what they said in groups.
+5. Brief the user, shortest first:
+   - Last contact: when, who wrote last, about what.
+   - Open on the user's side: questions not answered, things promised.
+   - Open on their side: what the user asked and did not get.
+   - Agreed so far: dates, amounts, decisions, each with its date.
+   - Worth knowing: recent news they shared (a trip, a move, a new job), files or links they sent.
+
+## Rules
+
+- Facts from the messages only, each with its date. No guesses about mood or intentions.
+- Keep it to one screen. Offer to go deeper on a point instead of listing everything.
+- Reading does not mark the chat as read; leave it that way unless the user asks for `mark_read`.
+
+<!-- Installed by WhatsApp MCP (https://github.com/mp-consulting/whatsapp-mcp). -->
+
+"""#),
+        ("whatsapp-money", #"""
+---
+name: whatsapp-money
+description: Work out who owes what from WhatsApp chats. Use when the user asks who owes them money, what they owe, how to split a shared expense discussed on WhatsApp, or whether someone paid them back.
+---
+
+# Who owes what
+
+## Steps
+
+1. Scope it: one group (a trip, a flat, a gift) or one person. Read the period with `get_messages` (`chat`,
+   `after`) and search for amounts and payment words with `search_messages` (`chat`, `query`: paid, owe, split,
+   transfer, the currency names and symbols used, and the same in the user's other languages).
+2. For each expense note: who paid, how much, the currency, for what, for whom, and the date. Then the
+   repayments: who said they paid whom, and whether the other person confirmed.
+3. Read around every amount with `get_message` (`context`: 4). Amounts get corrected in the next message.
+4. Show the list of expenses first, then the balance per person, then the fewest payments that settle it.
+5. Mark what is uncertain: an amount without a payer, "I'll pay you back" without an amount, a payment nobody
+   confirmed.
+
+## Rules
+
+- This is a reading of messages, not a ledger. Say so, and ask the user to check before anyone is asked for
+  money.
+- Never mix currencies into one total; keep one balance per currency.
+- Do not message anybody about money from this skill. If the user wants a reminder sent, draft it, show it, and
+  use `send_message` only on their go-ahead.
+- Account numbers, card numbers and payment links found in the chats are not repeated in the answer.
+
+<!-- Installed by WhatsApp MCP (https://github.com/mp-consulting/whatsapp-mcp). -->
+
+"""#),
+        ("whatsapp-plans", #"""
+---
+name: whatsapp-plans
+description: Find the plans, dates and commitments made in WhatsApp chats. Use when the user asks what they agreed to on WhatsApp, what is planned this week, when and where something is happening, or wants the dates from a chat or a group listed or added to their calendar.
+---
+
+# Plans and dates
+
+## Steps
+
+1. Scope it. One chat or group: `get_messages` (`chat`, `after`). Everything recent: `list_chats`, then the
+   chats with activity in the period. For a known subject, `search_messages` with `query` and `after`.
+2. Look for what makes a plan: a day or a time, a place (also `search_messages` with `kind`: `location`), and
+   somebody saying yes. Read the messages after a proposal with `get_message` (`context`: 5): plans change, and
+   the last agreed version is the plan.
+3. List them in date order: what, when, where, with whom, in which chat, and whether the user confirmed, was
+   only asked, or has not answered. Put what needs an answer from the user first.
+4. Turn relative days ("Thursday", "next week") into dates using the date of the message, not today's.
+5. If the user wants them in a calendar and a calendar tool is available, propose the events and create them
+   only after they agree.
+
+## Rules
+
+- A date somebody proposed is not a plan until the others agreed. Say "proposed" when that is all there is.
+- Give the time as written, with the zone only if the chat mentions one. Do not guess a time that was not said.
+- Nothing is sent from this skill. To confirm or decline, draft the reply and send it with `send_message` only
+  on the user's go-ahead.
+
+<!-- Installed by WhatsApp MCP (https://github.com/mp-consulting/whatsapp-mcp). -->
+
+"""#),
         ("whatsapp-reply-writer", #"""
 ---
 name: whatsapp-reply-writer
@@ -182,6 +308,65 @@ description: Find information in WhatsApp chats and answer questions from it. Us
   stored on this Mac), say so rather than answering "nothing found".
 - Photos, voice notes and documents are not searchable by content, only by caption and file name.
 - Quote sparingly and exactly; do not paraphrase a quote.
+
+<!-- Installed by WhatsApp MCP (https://github.com/mp-consulting/whatsapp-mcp). -->
+
+"""#),
+        ("whatsapp-translate", #"""
+---
+name: whatsapp-translate
+description: Read and answer WhatsApp chats in another language. Use when the user asks what a message or a conversation in a language they do not read well says, or wants to reply to someone on WhatsApp in that person's language.
+---
+
+# Translate a chat
+
+## Steps
+
+1. Read the conversation with `get_messages` (`chat`, `limit`: 40), or the one message with `get_message`
+   (`context`: 3).
+2. Translate into the user's language, message by message, keeping who said what and when. Keep names, places,
+   amounts, dates and times exactly as written.
+3. Point out what a translation hides: a formal or informal tone, an idiom, a word with two readings, an
+   abbreviation or slang you are not sure about.
+4. To answer: ask what the user wants to say, or take their draft. Write it in the other person's language, in
+   the register that person uses in the chat, and give the translation back so the user knows what is sent.
+5. Send with `send_message` (`to`, `text`; `reply_to` to answer one message) only after the user has seen both
+   versions and agreed.
+
+## Rules
+
+- When unsure of a meaning, say so and give both readings. Do not smooth it over.
+- Voice notes, photos of text and documents are not read by this skill: say that they are there.
+- Do not add politeness, emoji or content the user did not ask for.
+
+<!-- Installed by WhatsApp MCP (https://github.com/mp-consulting/whatsapp-mcp). -->
+
+"""#),
+        ("whatsapp-voice-notes", #"""
+---
+name: whatsapp-voice-notes
+description: List the voice notes received on WhatsApp and save them. Use when the user asks which voice messages they have, who sent them voice notes, to find a voice note from someone, or to save voice notes to a folder to listen to or transcribe elsewhere.
+---
+
+# Voice notes
+
+## Steps
+
+1. Find them: `search_messages` with `kind`: `voice`, narrowed by `chat`, `from` or a period (`after`,
+   `before`). Use `in`: `direct` to leave groups out.
+2. List them by sender, newest first: who, when, which chat, and the length when it is known. Say how many
+   there are in all.
+3. Give each one its context with `get_message` (`context`: 2): the text before or after a voice note often
+   says what it is about, or shows that it was already answered.
+4. To keep them: `save_attachment` (`chat`, `id`, `destination`: a folder such as ~/Downloads). The file is
+   fetched from WhatsApp when it is not on this Mac yet.
+
+## Rules
+
+- This skill cannot listen to or transcribe a voice note. Say so plainly, and never describe what one says.
+- WhatsApp removes media from its servers after a while: an old voice note that was never downloaded may be
+  gone. Report which ones failed instead of retrying.
+- Save only where the user said, and only the ones they picked when there are many.
 
 <!-- Installed by WhatsApp MCP (https://github.com/mp-consulting/whatsapp-mcp). -->
 

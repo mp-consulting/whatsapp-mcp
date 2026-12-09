@@ -10,5 +10,5 @@ First version.
 - 22 MCP tools: read and search chats, contacts and groups; unread overview, who waits for whom, statistics; send
   text, files and locations; react, edit, delete, mark as read; save attachments and export chats.
 - Sends wait for approval in the menu bar app by default.
-- Seven Claude skills, remote access for claude.ai, the updater, and the Claude extension (`.mcpb`).
+- Thirteen Claude skills, remote access for claude.ai, the updater, and the Claude extension (`.mcpb`).
 - Several numbers: one account per number, each with its own chats and daemon; every tool takes `account`.

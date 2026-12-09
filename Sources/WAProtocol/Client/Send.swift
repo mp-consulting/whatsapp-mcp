@@ -28,6 +28,8 @@ extension WAClient {
         var attrs: [String: Node.Attr] = ["id": .string(id), "type": .string(MessageContent.stanzaType(parsed))]
         if let edit = MessageContent.editAttribute(parsed) { attrs["edit"] = .string(edit) }
         let mediaType = MessageContent.mediaType(parsed)
+        // A reaction, an edit or a deletion that cannot be decrypted must not show as a "waiting for this message" bubble.
+        let hideFailure = attrs["edit"] != nil || attrs["type"] == "reaction" || MessageContent.unwrap(parsed).message.has(50)
         var content: [Node] = []
         var allDevices: [JID] = []
         var includeIdentity = false
@@ -50,11 +52,12 @@ extension WAClient {
                     $0.bytes(2, distribution)
                 }
             }.data
-            let (nodes, usedPreKey) = try await encrypt(for: recipients) { _ in keyMessage }
+            let (nodes, usedPreKey) = try await encrypt(for: recipients, hideFailure: hideFailure) { _ in keyMessage }
             includeIdentity = usedPreKey
             if !nodes.isEmpty { content.append(Node("participants", [:], nodes)) }
             var enc: [String: Node.Attr] = ["v": "2", "type": "skmsg"]
             if let mediaType { enc["mediatype"] = .string(mediaType) }
+            if hideFailure { enc["decrypt-fail"] = "hide" }
             content.append(Node("enc", enc, encrypted))
             senderKeyRecipients[target] = known.union(recipients)
             attrs["to"] = .jid(target)
@@ -74,7 +77,7 @@ extension WAClient {
                     $0.bytes(2, message)
                 }
             }.data
-            let (nodes, usedPreKey) = try await encrypt(for: allDevices.filter { !isThisDevice($0) }, mediaType: mediaType) { device in
+            let (nodes, usedPreKey) = try await encrypt(for: allDevices.filter { !isThisDevice($0) }, mediaType: mediaType, hideFailure: hideFailure) { device in
                 device.user == own.user && to != own ? forOwnDevices : message
             }
             guard !nodes.isEmpty else { throw WAError("\(target.user) has no device to send to. Is the number on WhatsApp?") }
@@ -110,7 +113,9 @@ extension WAClient {
     }
 
     /// One `<to>` per device, starting sessions where there are none. `plaintext` is asked for each device.
-    func encrypt(for devices: [JID], mediaType: String? = nil, plaintext: (JID) -> Data) async throws -> (nodes: [Node], usedPreKey: Bool) {
+    func encrypt(
+        for devices: [JID], mediaType: String? = nil, hideFailure: Bool = false, plaintext: (JID) -> Data
+    ) async throws -> (nodes: [Node], usedPreKey: Bool) {
         let cipher = SessionCipher(store: store, device: device)
         let missing = try devices.filter { try !cipher.hasSession(signalAddress($0)) }
         if !missing.isEmpty {
@@ -128,6 +133,7 @@ extension WAClient {
             if encrypted.type == "pkmsg" { usedPreKey = true }
             var enc: [String: Node.Attr] = ["v": "2", "type": .string(encrypted.type)]
             if let mediaType { enc["mediatype"] = .string(mediaType) }
+            if hideFailure { enc["decrypt-fail"] = "hide" }
             nodes.append(Node("to", ["jid": .jid(jid)], [Node("enc", enc, encrypted.data)]))
         }
         return (nodes, usedPreKey)
@@ -192,6 +198,7 @@ extension WAClient {
         if let edit = MessageContent.editAttribute(parsed) { attrs["edit"] = .string(edit) }
         var enc: [String: Node.Attr] = ["v": "2", "type": .string(encrypted.type), "count": .int(count)]
         if let mediaType = MessageContent.mediaType(parsed) { enc["mediatype"] = .string(mediaType) }
+        if attrs["edit"] != nil || attrs["type"] == "reaction" || MessageContent.unwrap(parsed).message.has(50) { enc["decrypt-fail"] = "hide" }
         var content = [Node("enc", enc, encrypted.data)]
         if encrypted.type == "pkmsg", let account = device.account { content.append(Node("device-identity", [:], account)) }
         try await send(Node("message", attrs, content))

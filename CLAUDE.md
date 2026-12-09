@@ -105,7 +105,7 @@ WHATSAPP_MCP_SUPPORT_DIR=<empty dir> whatsapp-mcp demo    # demo chats; then `ca
   distribution parts too): without it WhatsApp acknowledges the message and delivers it to nobody.
 - **Checked on live accounts** (two numbers of the same person, 2026-12-09): pairing, history sync, app state sync,
   text, image and location to a person, download, reactions, edit and delete, group create, group messages and
-  reactions both ways, removing a member, leaving. **Not yet**: `rename_group`, adding to an existing group, voice
+  reactions both ways, renaming a group, removing a member, leaving. **Not yet**: adding to an existing group, voice
   notes, documents, a missing app state key, a contact renamed on the phone while connected.
 
 ## Releases

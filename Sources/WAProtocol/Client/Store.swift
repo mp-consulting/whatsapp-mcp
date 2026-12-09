@@ -35,9 +35,16 @@ public protocol WAStore: Sendable {
     func savePrivacyToken(user: JID, token: Data, date: Date) throws
     func privacyToken(user: JID) throws -> (token: Data, date: Date)?
     func appStateKey(id: Data) throws -> Data?
-    /// How far an app state collection has been read (nil: never).
-    func appStateVersion(collection: String) throws -> UInt64?
-    func saveAppStateVersion(collection: String, version: UInt64) throws
+    /// When the phone was last asked for a key this device lacks.
+    func appStateKeyAsked(id: Data) throws -> Date?
+    func saveAppStateKeyAsked(id: Data, at: Date) throws
+    /// How far an app state collection has been read, and its hash there (nil: never).
+    func appState(collection: String) throws -> AppStateHash?
+    /// The value filed under an index of a collection.
+    func appStateValueMAC(collection: String, index: Data) throws -> Data?
+    /// Moves a collection on: `filed` has a value per changed index, or nil where it is gone. `replacing` drops what was filed before.
+    func saveAppState(collection: String, state: AppStateHash, filed: [Data: Data?], replacing: Bool) throws
+    func resetAppState(collection: String) throws
 }
 
 /// A store that lives in memory: tests and one-off runs.
@@ -51,7 +58,9 @@ public final class MemoryWAStore: WAStore, @unchecked Sendable {
     private var lidToPhone: [JID: JID] = [:]
     private var phoneToLID: [JID: JID] = [:]
     private var appStateKeys: [Data: Data] = [:]
-    private var appStateVersions: [String: UInt64] = [:]
+    private var appStates: [String: AppStateHash] = [:]
+    private var appStateMACs: [String: [Data: Data]] = [:]
+    private var appStateAsked: [Data: Date] = [:]
     private var privacyTokens: [JID: (token: Data, date: Date)] = [:]
 
     public init() {}
@@ -67,7 +76,9 @@ public final class MemoryWAStore: WAStore, @unchecked Sendable {
             senderKeys = [:]
             privacyTokens = [:]
             appStateKeys = [:]
-            appStateVersions = [:]
+            appStates = [:]
+            appStateMACs = [:]
+            appStateAsked = [:]
         }
     }
 
@@ -110,6 +121,22 @@ public final class MemoryWAStore: WAStore, @unchecked Sendable {
 
     public func saveAppStateKey(id: Data, key: Data) throws { lock.withLock { appStateKeys[id] = key } }
     public func appStateKey(id: Data) throws -> Data? { lock.withLock { appStateKeys[id] } }
-    public func appStateVersion(collection: String) throws -> UInt64? { lock.withLock { appStateVersions[collection] } }
-    public func saveAppStateVersion(collection: String, version: UInt64) throws { lock.withLock { appStateVersions[collection] = version } }
+    public func appStateKeyAsked(id: Data) throws -> Date? { lock.withLock { appStateAsked[id] } }
+    public func saveAppStateKeyAsked(id: Data, at: Date) throws { lock.withLock { appStateAsked[id] = at } }
+    public func appState(collection: String) throws -> AppStateHash? { lock.withLock { appStates[collection] } }
+    public func appStateValueMAC(collection: String, index: Data) throws -> Data? { lock.withLock { appStateMACs[collection]?[index] } }
+    public func saveAppState(collection: String, state: AppStateHash, filed: [Data: Data?], replacing: Bool) throws {
+        lock.withLock {
+            appStates[collection] = state
+            var macs = replacing ? [:] : appStateMACs[collection] ?? [:]
+            for (index, value) in filed { macs[index] = value }
+            appStateMACs[collection] = macs
+        }
+    }
+    public func resetAppState(collection: String) throws {
+        lock.withLock {
+            appStates[collection] = nil
+            appStateMACs[collection] = nil
+        }
+    }
 }

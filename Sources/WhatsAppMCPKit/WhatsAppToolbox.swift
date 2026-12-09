@@ -221,7 +221,7 @@ public final class WhatsAppToolbox: @unchecked Sendable {
 
     // MARK: Tool list
 
-    public var definitions: [ToolDefinition] { readTools + fileTools + sendTools + changeTools }
+    public var definitions: [ToolDefinition] { readTools + fileTools + sendTools + changeTools + groupTools }
 
     static func addingAccount(to schema: Value) -> Value {
         guard case .object(var fields) = schema else { return schema }

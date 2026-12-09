@@ -169,6 +169,33 @@ extension ChatStore.Writer {
         if let mutedUntil { try db.run("UPDATE chats SET muted_until = ? WHERE jid = ?", [ChatStore.seconds(mutedUntil), .text(jid)]) }
     }
 
+    /// Someone is no longer in a group (the account itself, after leaving).
+    public func removeGroupMember(group: String, member: String) throws {
+        try db.run("DELETE FROM group_members WHERE group_jid = ? AND member_jid = ?", [.text(group), .text(member)])
+    }
+
+    /// `member` is in these groups and no others: drops them from every other group's members.
+    public func keepMemberships(of member: String, to groups: [String]) throws {
+        let current = Set(groups)
+        var stored: [String] = []
+        try db.query("SELECT group_jid FROM group_members WHERE member_jid = ?", [.text(member)]) { stored.append($0.string(0)) }
+        for group in stored where !current.contains(group) { try removeGroupMember(group: group, member: member) }
+    }
+
+    /// Changes flags of a chat that exists; unlike ``upsertChat`` it never makes one.
+    public func setChatFlags(_ jid: String, archived: Bool? = nil, pinned: Bool? = nil, mutedUntil: Date?? = nil) throws {
+        if let archived { try db.run("UPDATE chats SET archived = ? WHERE jid = ?", [.int(archived ? 1 : 0), .text(jid)]) }
+        if let pinned { try db.run("UPDATE chats SET pinned = ? WHERE jid = ?", [.int(pinned ? 1 : 0), .text(jid)]) }
+        if let mutedUntil { try db.run("UPDATE chats SET muted_until = ? WHERE jid = ?", [ChatStore.seconds(mutedUntil), .text(jid)]) }
+    }
+
+    /// A chat marked read or unread by hand at `date`: ignored when a message came in after that.
+    public func markRead(chat: String, _ read: Bool, ifNothingAfter date: Date) throws {
+        try db.run(
+            "UPDATE chats SET unread = \(read ? "0" : "MAX(unread, 1)") WHERE jid = ?1 AND (last_message_at IS NULL OR last_message_at <= ?2)",
+            [.text(chat), ChatStore.seconds(date)])
+    }
+
     public func upsertContact(_ jid: String, savedName: String? = nil, pushName: String? = nil, businessName: String? = nil) throws {
         func clean(_ value: String?) -> SQLValue { ChatStore.text(value.flatMap { $0.isEmpty ? nil : $0 }) }
         try db.run(

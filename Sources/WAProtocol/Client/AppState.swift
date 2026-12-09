@@ -1,9 +1,9 @@
 import Foundation
 
-// App state sync: what the phone keeps besides messages (the address book, mute, pin, archive) reaches linked
-// devices as encrypted "mutations" in named collections. This reads the contacts collection. After whatsmeow's
-// appstate package; unlike it, the collection hashes (LTHash, snapshot and patch MACs) are not checked: each
-// mutation's own MACs are, with keys only this account's devices hold.
+// App state sync: what the phone keeps besides messages (the address book, mute, pin, archive, read marks) reaches
+// linked devices as encrypted "mutations" in named collections. After whatsmeow's appstate package: each mutation's
+// own MACs are checked, and so is the hash of the whole collection (LTHash, snapshot and patch MACs), which shows
+// a patch that went missing.
 
 /// A name from the phone's address book.
 public struct SyncedContact: Sendable, Equatable {
@@ -14,6 +14,24 @@ public struct SyncedContact: Sendable, Equatable {
     /// Nil when the contact was removed from the address book.
     public var fullName: String?
     public var firstName: String?
+
+    public init(jid: JID, otherJID: JID? = nil, fullName: String? = nil, firstName: String? = nil) {
+        self.jid = jid
+        self.otherJID = otherJID
+        self.fullName = fullName
+        self.firstName = firstName
+    }
+}
+
+/// Something the phone changed besides messages.
+public enum SyncedChange: Sendable, Equatable {
+    case contact(SyncedContact)
+    /// `until` nil: not muted; `.distantFuture`: until turned back on.
+    case muted(chat: JID, until: Date?)
+    case pinned(chat: JID, Bool)
+    case archived(chat: JID, Bool)
+    /// Marked read (or unread) by hand, at `at`.
+    case read(chat: JID, Bool, at: Date)
 }
 
 /// The five keys one app state sync key expands to.
@@ -40,6 +58,62 @@ struct AppStateKeys {
     }
 
     func indexMAC(_ index: Data) -> Data { Hash.hmacSHA256(key: self.index, index) }
+
+    /// Signs the state of a collection: its hash, version and name.
+    func snapshotMAC(_ state: AppStateHash, name: String) -> Data {
+        Hash.hmacSHA256(key: snapshotMAC, state.hash, AppStateHash.bytes(state.version), Data(name.utf8))
+    }
+
+    /// Signs one patch: the state it leads to, every value in it, its version and the collection's name.
+    func patchMAC(_ patch: AppStatePatch, name: String) -> Data {
+        var data = patch.snapshotMAC ?? Data()
+        for mutation in patch.mutations { data += mutation.valueMAC }
+        return Hash.hmacSHA256(key: patchMAC, data + AppStateHash.bytes(patch.version) + Data(name.utf8))
+    }
+}
+
+/// The running hash of a collection: adding and removing values in any order leads to the same 128 bytes.
+public struct AppStateHash: Equatable, Sendable {
+    public var version: UInt64 = 0
+    public var hash = Data(count: 128)
+
+    public init(version: UInt64 = 0, hash: Data = Data(count: 128)) {
+        self.version = version
+        self.hash = hash
+    }
+
+    static func bytes(_ value: UInt64) -> Data { Data((0..<8).reversed().map { UInt8(truncatingIfNeeded: value >> UInt64($0 * 8)) }) }
+
+    private mutating func combine(_ valueMAC: Data, subtract: Bool) {
+        let input = [UInt8](Hash.hkdf(valueMAC, info: Data("WhatsApp Patch Integrity".utf8), length: 128))
+        var bytes = [UInt8](hash)
+        for i in stride(from: 0, to: 128, by: 2) {
+            let x = UInt16(bytes[i]) | UInt16(bytes[i + 1]) << 8
+            let y = UInt16(input[i]) | UInt16(input[i + 1]) << 8
+            let result = subtract ? x &- y : x &+ y
+            bytes[i] = UInt8(truncatingIfNeeded: result)
+            bytes[i + 1] = UInt8(truncatingIfNeeded: result >> 8)
+        }
+        hash = Data(bytes)
+    }
+
+    /// Applies mutations. `stored` gives the value now filed under an index. Returns what to file afterwards:
+    /// a value per index, or nil where the index is gone.
+    mutating func apply(_ mutations: [AppStateMutation], stored: (Data) throws -> Data?) rethrows -> [Data: Data?] {
+        var changed: [Data: Data?] = [:]
+        var added: [Data] = []
+        var removed: [Data] = []
+        for mutation in mutations {
+            if mutation.operation == .set { added.append(mutation.valueMAC) }
+            let previous: Data?
+            if let earlier = changed[mutation.indexMAC] { previous = earlier } else { previous = try stored(mutation.indexMAC) }
+            if let previous { removed.append(previous) }
+            changed[mutation.indexMAC] = .some(mutation.operation == .set ? mutation.valueMAC : nil)
+        }
+        for mac in removed { combine(mac, subtract: true) }
+        for mac in added { combine(mac, subtract: false) }
+        return changed
+    }
 }
 
 /// One change in a collection, still encrypted.
@@ -53,6 +127,7 @@ struct AppStateMutation {
     var indexMAC: Data
     var value: Data
     var keyID: Data
+    var valueMAC: Data { Data(value.suffix(32)) }
 
     /// From a `SyncdRecord` (index 1, value 2, key id 3; each a message with the bytes in field 1).
     init?(record: ProtoMessage, operation: Operation) {
@@ -97,112 +172,190 @@ struct AppStateMutation {
     }
 }
 
-/// What one answer to a collection request holds.
-struct AppStatePatchList {
-    var version: UInt64?
+/// A snapshot of a collection, or one patch to it.
+struct AppStatePatch {
+    var isSnapshot = false
+    var version: UInt64 = 0
     var mutations: [AppStateMutation] = []
+    /// The MAC of the state after this (a snapshot's only MAC).
+    var snapshotMAC: Data?
+    var patchMAC: Data?
+    var keyID: Data?
+
+    /// Checks this against `state` and moves `state` past it. Returns what to file per index.
+    /// Without the key (`keys` gives nil) nothing can be checked and the state just moves on.
+    func verify(name: String, state: inout AppStateHash, keys: (Data) throws -> AppStateKeys?, stored: (Data) throws -> Data?) throws -> [Data: Data?] {
+        var next = isSnapshot ? AppStateHash() : state
+        let changed = try next.apply(mutations, stored: { isSnapshot ? nil : try stored($0) })
+        next.version = version
+        if let keyID, let keys = try keys(keyID) {
+            let matches = Hash.constantTimeEqual(keys.snapshotMAC(next, name: name), snapshotMAC ?? Data())
+            if isSnapshot {
+                guard matches else { throw WAError("the \(name) snapshot does not match its hash") }
+            } else {
+                // Like the reference: a patch that follows directly and is signed is taken even when the hash is off.
+                let follows = version == state.version + 1 && (state.hash != Data(count: 128) || version == 1)
+                guard matches || follows else { throw WAError("a \(name) patch does not follow what is stored (a patch is missing)") }
+                guard Hash.constantTimeEqual(keys.patchMAC(self, name: name), patchMAC ?? Data()) else {
+                    throw WAError("a \(name) patch does not match its signature")
+                }
+            }
+        }
+        state = next
+        return changed
+    }
+}
+
+/// What one answer to a collection request holds: the snapshot first when there is one, then patches, oldest first.
+struct AppStatePatchList {
+    var patches: [AppStatePatch] = []
     var hasMore = false
 
-    /// The contacts in a list of opened mutations; anything else (mute, pin, settings) is passed over.
-    static func contacts(in mutations: [AppStateMutation], keys: (Data) throws -> AppStateKeys?) -> (contacts: [SyncedContact], unreadable: Int) {
-        var contacts: [SyncedContact] = []
+    var keyIDs: Set<Data> { Set(patches.flatMap { $0.mutations.map(\.keyID) + [$0.keyID].compactMap { $0 } }) }
+
+    /// What the opened mutations say; entries this code does not know are passed over.
+    static func changes(in mutations: [AppStateMutation], keys: (Data) throws -> AppStateKeys?) -> (changes: [SyncedChange], unreadable: Int) {
+        var changes: [SyncedChange] = []
         var unreadable = 0
         for mutation in mutations {
             guard let key = try? keys(mutation.keyID), let opened = try? mutation.open(with: key) else {
                 unreadable += 1
                 continue
             }
-            guard opened.index.count >= 2, opened.index[0] == "contact" || opened.index[0] == "lid_contact", let jid = JID(opened.index[1]) else {
-                continue
-            }
-            var contact = SyncedContact(jid: jid.nonAD)
-            if mutation.operation == .set {
-                // ContactAction is field 3 (full name 1, first name 2, hidden id 3, number 5); LidContactAction is 61.
-                if let action = opened.action.message(3) {
-                    contact.fullName = action.string(1)
-                    contact.firstName = action.string(2)
-                    contact.otherJID = (action.string(jid.isLID ? 5 : 3)).flatMap { JID($0) }?.nonAD
-                } else if let action = opened.action.message(61) {
-                    contact.fullName = action.string(1)
-                    contact.firstName = action.string(2)
-                } else {
-                    // Something else filed under a contact: only a removal may take a name away.
+            guard opened.index.count >= 2, let jid = JID(opened.index[1])?.nonAD else { continue }
+            let isSet = mutation.operation == .set
+            let action = opened.action
+            switch opened.index[0] {
+            case "contact", "lid_contact":
+                var contact = SyncedContact(jid: jid)
+                if isSet {
+                    // ContactAction is field 3 (full name 1, first name 2, hidden id 3, number 5); LidContactAction is 61.
+                    if let contactAction = action.message(3) {
+                        contact.fullName = contactAction.string(1)
+                        contact.firstName = contactAction.string(2)
+                        contact.otherJID = (contactAction.string(jid.isLID ? 5 : 3)).flatMap { JID($0) }?.nonAD
+                    } else if let contactAction = action.message(61) {
+                        contact.fullName = contactAction.string(1)
+                        contact.firstName = contactAction.string(2)
+                    } else {
+                        // Something else filed under a contact: only a removal may take a name away.
+                        continue
+                    }
+                }
+                changes.append(.contact(contact))
+            case "mute":
+                // MuteAction (4): muted 1, end 2 in milliseconds (negative: until turned back on).
+                guard isSet else {
+                    changes.append(.muted(chat: jid, until: nil))
                     continue
                 }
+                guard let mute = action.message(4) else { continue }
+                let end = mute.int(2) ?? 0
+                let until: Date? = mute.bool(1) == true ? (end <= 0 ? .distantFuture : Date(timeIntervalSince1970: TimeInterval(end) / 1000)) : nil
+                changes.append(.muted(chat: jid, until: until))
+            case "pin_v1":
+                guard !isSet || action.has(5) else { continue }
+                changes.append(.pinned(chat: jid, isSet && action.message(5)?.bool(1) == true))
+            case "archive":
+                guard !isSet || action.has(17) else { continue }
+                changes.append(.archived(chat: jid, isSet && action.message(17)?.bool(1) == true))
+            case "markChatAsRead":
+                // The value's own timestamp (1, milliseconds) says when: an old mark must not hide newer messages.
+                guard isSet, let mark = action.message(20), let at = action.int(1) else { continue }
+                changes.append(.read(chat: jid, mark.bool(1) == true, at: Date(timeIntervalSince1970: TimeInterval(at) / 1000)))
+            default: continue
             }
-            contacts.append(contact)
         }
-        return (contacts, unreadable)
+        return (changes, unreadable)
     }
 }
 
 extension WAClient {
-    /// The collection that holds the address book.
+    /// The collections read: the address book; pin, archive and read marks; mute.
     static let contactsCollection = "critical_unblock_low"
+    static let syncedCollections = [contactsCollection, "regular_low", "regular_high"]
 
-    /// Brings the address book up to date: everything the first time, then only what changed. Safe to call often.
-    public func syncContacts() async {
-        let name = Self.contactsCollection
-        guard isLoggedIn else { return }
-        if appStateSyncing.contains(name) {
-            // A change that lands while a pass is running may be past what it fetched: go again afterwards.
-            appStateAgain.insert(name)
-            return
+    /// Brings what the phone keeps besides messages up to date: everything the first time, then only what changed.
+    /// Safe to call often.
+    public func syncAppState(_ names: [String]? = nil) async {
+        for name in names ?? Self.syncedCollections where Self.syncedCollections.contains(name) {
+            guard isLoggedIn else { return }
+            if appStateSyncing.contains(name) {
+                // A change that lands while a pass is running may be past what it fetched: go again afterwards.
+                appStateAgain.insert(name)
+                continue
+            }
+            appStateSyncing.insert(name)
+            repeat {
+                appStateAgain.remove(name)
+                await syncOnce(name)
+            } while appStateAgain.contains(name) && isLoggedIn
+            appStateSyncing.remove(name)
         }
-        appStateSyncing.insert(name)
-        defer { appStateSyncing.remove(name) }
-        repeat {
-            appStateAgain.remove(name)
-            await syncContactsOnce()
-        } while appStateAgain.contains(name) && isLoggedIn
     }
 
-    /// Forgets how far the address book was read, so the next pass starts from the snapshot (what was read could not be kept).
-    public func forgetContactsVersion() {
-        try? store.saveAppStateVersion(collection: Self.contactsCollection, version: 0)
+    /// Forgets how far the collections were read, so the next pass starts from the snapshots (what was read could not be kept).
+    public func forgetAppState() {
+        for name in Self.syncedCollections { try? store.resetAppState(collection: name) }
     }
 
-    private func syncContactsOnce() async {
-        let name = Self.contactsCollection
+    private func syncOnce(_ name: String) async {
         do {
-            var version = try store.appStateVersion(collection: name) ?? 0
-            var wantsSnapshot = version == 0
+            var state = try store.appState(collection: name) ?? AppStateHash()
+            var wantsSnapshot = state.version == 0
+            var startedOver = false
             var total = 0
             var rounds = 0
             var hasMore = true
-            while hasMore, rounds < 50 {
+            var cache: [Data: AppStateKeys] = [:]
+            let keys: (Data) throws -> AppStateKeys? = { id in
+                if let known = cache[id] { return known }
+                guard let data = try self.store.appStateKey(id: id) else { return nil }
+                let keys = AppStateKeys(keyData: data)
+                cache[id] = keys
+                return keys
+            }
+            rounds: while hasMore, rounds < 50 {
                 rounds += 1
-                let list = try await fetchAppState(name, from: version, snapshot: wantsSnapshot)
-                let missing = Set(list.mutations.map(\.keyID)).filter { (try? store.appStateKey(id: $0)) ?? nil == nil }
-                if !missing.isEmpty {
+                let list = try await fetchAppState(name, from: state.version, snapshot: wantsSnapshot)
+                let missing = list.keyIDs.filter { (try? store.appStateKey(id: $0)) ?? nil == nil }
+                if !missing.isEmpty, await !askedLongAgo(for: Array(missing)) {
                     // The phone shares its keys at pairing; one made since has to be asked for. The answer starts this again.
-                    await requestAppStateKeys(Array(missing))
-                    log("contacts: waiting for \(missing.count) key\(missing.count == 1 ? "" : "s") from the phone")
+                    log("\(name): waiting for \(missing.count) key\(missing.count == 1 ? "" : "s") from the phone")
                     return
                 }
-                var cache: [Data: AppStateKeys] = [:]
-                let read = AppStatePatchList.contacts(in: list.mutations) { id in
-                    if let known = cache[id] { return known }
-                    guard let data = try self.store.appStateKey(id: id) else { return nil }
-                    let keys = AppStateKeys(keyData: data)
-                    cache[id] = keys
-                    return keys
+                for patch in list.patches {
+                    let filed: [Data: Data?]
+                    do {
+                        filed = try patch.verify(name: name, state: &state, keys: keys) { try self.store.appStateValueMAC(collection: name, index: $0) }
+                    } catch where patch.isSnapshot {
+                        // Each entry is still checked on its own below: take them, and say the whole did not add up.
+                        log("\(name): \(error)")
+                        var unchecked = AppStateHash()
+                        filed = unchecked.apply(patch.mutations) { _ in nil }
+                        unchecked.version = patch.version
+                        state = unchecked
+                    } catch where !startedOver {
+                        log("\(name): \(error); reading it from the start")
+                        startedOver = true
+                        try store.resetAppState(collection: name)
+                        state = AppStateHash()
+                        wantsSnapshot = true
+                        continue rounds
+                    }
+                    let read = AppStatePatchList.changes(in: patch.mutations, keys: keys)
+                    if !read.changes.isEmpty { emit(.synced(read.changes)) }
+                    total += read.changes.count
+                    if read.unreadable > 0 { log("\(name): \(read.unreadable) entries could not be read") }
+                    try store.saveAppState(collection: name, state: state, filed: filed, replacing: patch.isSnapshot)
                 }
-                if !read.contacts.isEmpty { emit(.contacts(read.contacts)) }
-                total += read.contacts.count
-                if read.unreadable > 0 { log("contacts: \(read.unreadable) entries could not be read") }
-                if let newer = list.version, newer > version {
-                    version = newer
-                    try store.saveAppStateVersion(collection: name, version: version)
-                } else if list.mutations.isEmpty {
-                    break
-                }
+                if list.patches.isEmpty { break }
                 wantsSnapshot = false
                 hasMore = list.hasMore
             }
-            if total > 0 { log("contacts synced: \(total) changes, version \(version)") }
+            if total > 0 { log("\(name) synced: \(total) changes, version \(state.version)") }
         } catch {
-            log("contacts sync failed: \(error)")
+            log("\(name) sync failed: \(error)")
         }
     }
 
@@ -224,23 +377,28 @@ extension WAClient {
         var list = AppStatePatchList()
         list.hasMore = collection.string("has_more_patches") == "true"
         if let raw = collection.child("snapshot")?.bytes {
-            // SyncdSnapshot: version 1, records 2.
+            // SyncdSnapshot: version 1, records 2, mac 3, key id 4.
             let snapshot = try ProtoMessage(try await download(try ProtoMessage(raw)))
-            list.version = snapshot.message(1)?.uint(1)
-            list.mutations += snapshot.messages(2).compactMap { AppStateMutation(record: $0, operation: .set) }
+            list.patches.append(
+                AppStatePatch(
+                    isSnapshot: true, version: snapshot.message(1)?.uint(1) ?? 0,
+                    mutations: snapshot.messages(2).compactMap { AppStateMutation(record: $0, operation: .set) }, snapshotMAC: snapshot.bytes(3),
+                    keyID: snapshot.message(4)?.bytes(1)))
         }
         for node in collection.child("patches")?.children(tagged: "patch") ?? [] {
             guard let raw = node.bytes else { continue }
-            // SyncdPatch: version 1, mutations 2, external mutations 3.
+            // SyncdPatch: version 1, mutations 2, external mutations 3, snapshot MAC 4, patch MAC 5, key id 6.
             let patch = try ProtoMessage(raw)
             var mutations = patch.messages(2)
             if let external = patch.message(3) { mutations = try ProtoMessage(try await download(external)).messages(1) }
+            var parsed = AppStatePatch(
+                version: patch.message(1)?.uint(1) ?? 0, snapshotMAC: patch.bytes(4), patchMAC: patch.bytes(5), keyID: patch.message(6)?.bytes(1))
             for mutation in mutations {
                 guard let record = mutation.message(2) else { continue }
                 let operation = AppStateMutation.Operation(rawValue: UInt8(truncatingIfNeeded: mutation.uint(1) ?? 0)) ?? .set
-                if let parsed = AppStateMutation(record: record, operation: operation) { list.mutations.append(parsed) }
+                if let one = AppStateMutation(record: record, operation: operation) { parsed.mutations.append(one) }
             }
-            if let version = patch.message(1)?.uint(1) { list.version = max(list.version ?? 0, version) }
+            list.patches.append(parsed)
         }
         return list
     }
@@ -254,12 +412,22 @@ extension WAClient {
         return data
     }
 
-    /// Asks the phone for app state keys this device does not hold. Each key is asked for at most once a day.
-    func requestAppStateKeys(_ ids: [Data]) async {
-        let now = Date()
-        let wanted = ids.filter { now.timeIntervalSince(appStateKeyRequests[$0] ?? .distantPast) > 86_400 }
+    /// Asks the phone for the keys not asked for in the last day. True when every one of them was already asked
+    /// for more than a day ago: the phone does not have them, and waiting longer would block everything else.
+    func askedLongAgo(for ids: [Data], now: Date = Date()) async -> Bool {
+        let asked = ids.map { (id: $0, at: (try? store.appStateKeyAsked(id: $0)) ?? nil) }
+        let overdue = asked.allSatisfy { $0.at.map { now.timeIntervalSince($0) > 86_400 } ?? false }
+        let wanted = asked.filter { $0.at.map { now.timeIntervalSince($0) > 86_400 } ?? true }.map(\.id)
+        if !wanted.isEmpty {
+            for id in wanted { try? store.saveAppStateKeyAsked(id: id, at: now) }
+            await requestAppStateKeys(wanted)
+        }
+        return overdue
+    }
+
+    /// Asks the phone for app state keys this device does not hold.
+    func requestAppStateKeys(_ wanted: [Data]) async {
         guard !wanted.isEmpty, let phone = device.id?.nonAD else { return }
-        for id in wanted { appStateKeyRequests[id] = now }
         // A protocol message (12) of type 7 with the request (8): key ids (1), each with its bytes (1).
         let message = ProtoWriter { writer in
             writer.message(12) { control in
@@ -278,7 +446,7 @@ extension WAClient {
             _ = try await request(
                 Node("message", ["id": .string(id), "type": "text", "category": "peer", "to": .jid(phone), "push_priority": "high"], content), id: id)
         } catch {
-            log("asking the phone for contact keys failed: \(error)")
+            log("asking the phone for app state keys failed: \(error)")
         }
     }
 }

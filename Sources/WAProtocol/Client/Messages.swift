@@ -212,7 +212,7 @@ extension WAClient {
                     try store.saveAppStateKey(id: id, key: data)
                 }
                 // With its keys, the address book can be read (for the first time, or after asking for a key).
-                Task { await self.syncContacts() }
+                Task { await self.syncAppState() }
                 return
             }
             if control.has(8) || control.has(9) || control.has(16) || control.has(17) || control.has(23) { return }
@@ -337,7 +337,7 @@ extension WAClient {
         case "server_sync":
             // The phone changed a collection (a contact was added or renamed).
             let names = node.children(tagged: "collection").compactMap { $0.string("name") }
-            if names.contains(Self.contactsCollection) { Task { await self.syncContacts() } }
+            Task { await self.syncAppState(names) }
         case "account_sync":
             if node.child("devices") != nil, let own = device.id { deviceCache[own.nonAD] = nil }
             if let lid = device.lid { deviceCache[lid.nonAD] = nil }

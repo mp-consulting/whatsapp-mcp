@@ -117,14 +117,14 @@ public actor LinkDaemon {
         case .offlineSyncCompleted: break
         case .contactsChanged:
             Task { await self.refreshGroups() }
-        case .contacts(let contacts):
+        case .synced(let changes):
             do {
-                try ingest.contacts(contacts)
-                log("address book: \(contacts.count) contacts updated")
+                try ingest.synced(changes)
+                log("phone state: \(changes.count) changes stored")
             } catch {
-                log("storing contact names failed: \(error)")
-                // The client has already moved past these: have it read the address book from the start next time.
-                Task { await self.client.forgetContactsVersion() }
+                log("storing phone state failed: \(error)")
+                // The client has already moved past these: have it read the collections from the start next time.
+                Task { await self.client.forgetAppState() }
             }
         }
     }
@@ -158,6 +158,9 @@ public actor LinkDaemon {
         do {
             let groups = try await client.joinedGroups()
             for group in groups { try ingest.group(group) }
+            // A group this number was removed from, or left on the phone, is no longer in the list.
+            let own = self.own
+            if !own.isEmpty { try chats.write { try $0.keepMemberships(of: own, to: groups.map(\.jid.description)) } }
             log("groups refreshed: \(groups.count)")
         } catch {
             log("refreshing groups failed: \(error)")
@@ -225,6 +228,10 @@ public actor LinkDaemon {
         case "mark_read": return try await markRead(params)
         case "download": return try await download(params)
         case "check_numbers": return try await checkNumbers(params)
+        case "create_group": return try await createGroup(params)
+        case "group_members": return try await groupMembers(params)
+        case "rename_group": return try await renameGroup(params)
+        case "leave_group": return try await leaveGroup(params)
         case "refresh_groups":
             try requireConnection()
             await refreshGroups()
@@ -461,6 +468,91 @@ public actor LinkDaemon {
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
         try chats.write { try $0.setLocalPath(chat: message.chat, id: message.id, path: destination.path) }
         return ["path": destination.path, "size": file.count]
+    }
+
+    private func people(_ params: [String: Any], _ key: String) throws -> [JID] {
+        try (params[key] as? [String] ?? []).map { text in
+            guard let jid = JID(text), jid.isUser else { throw RequestError("\(text) is not a person's address") }
+            return jid.nonAD
+        }
+    }
+
+    private func group(_ params: [String: Any]) throws -> JID {
+        guard let jid = (params["group"] as? String).flatMap({ JID($0) }), jid.isGroup else { throw RequestError("group must be a group address") }
+        return jid
+    }
+
+    /// Reads a group again after a change, so the local copy shows it.
+    private func store(group jid: JID) async {
+        do { try ingest.group(try await client.groupInfo(jid, cached: false)) } catch { log("reading a group after a change failed: \(error)") }
+    }
+
+    private func results(_ results: [GroupMemberResult]) -> [[String: Any]] {
+        results.map { result in
+            var out: [String: Any] = ["jid": ingest.canonical(result.jid)]
+            if let error = result.error { out["error"] = error }
+            return out
+        }
+    }
+
+    /// WhatsApp answers a refused group change with a bare code: say what it means.
+    private func groupCall<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
+        do { return try await body() } catch let error as IQError {
+            switch error.code {
+            case 401, 403: throw RequestError("WhatsApp refused: only an admin of the group can do that.")
+            case 404: throw RequestError("WhatsApp does not know that group (it may be gone, or this number is not in it).")
+            case 406: throw RequestError("WhatsApp did not accept that name or those people.")
+            case 429: throw RequestError("WhatsApp says too many group changes were made lately. Wait before trying again.")
+            default: throw RequestError(error.description)
+            }
+        }
+    }
+
+    private func createGroup(_ params: [String: Any]) async throws -> [String: Any] {
+        try requireConnection()
+        guard let name = (params["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+            throw RequestError("a group needs a name")
+        }
+        let members = try people(params, "members")
+        let info = try await groupCall { try await self.client.createGroup(name: name, participants: members) }
+        try ingest.group(info)
+        try chats.write { try $0.upsertChat(info.jid.description, name: info.name, lastMessageAt: Date()) }
+        let joined = Set(info.participants.map { ingest.canonical($0.phone ?? $0.jid) })
+        let missing = members.map { ingest.canonical($0) }.filter { !joined.contains($0) }
+        return ["group": info.jid.description, "name": info.name, "members": Array(joined).sorted(), "not_added": missing]
+    }
+
+    private func groupMembers(_ params: [String: Any]) async throws -> [String: Any] {
+        try requireConnection()
+        let group = try group(params)
+        guard let change = (params["change"] as? String).flatMap({ WAClient.GroupMemberChange(rawValue: $0) }) else {
+            throw RequestError("change must be add, remove, promote or demote")
+        }
+        let members = try people(params, "members")
+        guard !members.isEmpty else { return ["results": [[String: Any]]()] }
+        let done = try await groupCall { try await self.client.changeGroupMembers(group, members, change) }
+        await store(group: group)
+        return ["results": results(done)]
+    }
+
+    private func renameGroup(_ params: [String: Any]) async throws -> [String: Any] {
+        try requireConnection()
+        let group = try group(params)
+        guard let name = (params["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+            throw RequestError("a group needs a name")
+        }
+        try await groupCall { try await self.client.setGroupName(group, name) }
+        await store(group: group)
+        return ["group": group.description, "name": name]
+    }
+
+    private func leaveGroup(_ params: [String: Any]) async throws -> [String: Any] {
+        try requireConnection()
+        let group = try group(params)
+        try await groupCall { try await self.client.leaveGroup(group) }
+        let own = self.own
+        try? chats.write { try $0.removeGroupMember(group: group.description, member: own) }
+        return ["group": group.description, "left": true]
     }
 
     private func checkNumbers(_ params: [String: Any]) async throws -> [String: Any] {

@@ -141,6 +141,19 @@ import Testing
         #expect(throws: (any Error).self) { try ChatStore(path: "/nonexistent/x.sqlite", readOnly: true) }
     }
 
+    @Test func leavingAGroupDropsTheMembership() throws {
+        let store = try makeStore()
+        let other = "120363000000000002@g.us"
+        try store.write { try $0.saveGroup(other, subject: "Travail", topic: nil, owner: anna, created: nil, isAnnouncement: false, members: [(anna, true), (me, false)]) }
+        func groupsOfMe() throws -> Int { try store.groups(with: me).count }
+        #expect(try groupsOfMe() == 2)
+        try store.write { try $0.keepMemberships(of: me, to: [family]) }
+        #expect(try groupsOfMe() == 1)
+        #expect(try store.group(other)?.members.map(\.jid) == [anna])
+        try store.write { try $0.removeGroupMember(group: family, member: me) }
+        #expect(try groupsOfMe() == 0)
+    }
+
     @Test func theAddressBookNameWinsAndCanBeTakenAway() throws {
         let store = try makeStore()
         try store.write { try $0.setSavedName(ben, "Benoît Martin") }

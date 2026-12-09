@@ -23,7 +23,11 @@ public final class SessionStore: WAStore, @unchecked Sendable {
             CREATE TABLE IF NOT EXISTS lid_map(lid TEXT PRIMARY KEY, phone TEXT NOT NULL) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS lid_map_phone ON lid_map(phone);
             CREATE TABLE IF NOT EXISTS app_state_keys(id BLOB PRIMARY KEY, key BLOB NOT NULL) WITHOUT ROWID;
-            CREATE TABLE IF NOT EXISTS app_state_versions(name TEXT PRIMARY KEY, version INTEGER NOT NULL) WITHOUT ROWID;
+            DROP TABLE IF EXISTS app_state_versions;
+            CREATE TABLE IF NOT EXISTS app_state(name TEXT PRIMARY KEY, version INTEGER NOT NULL, hash BLOB NOT NULL) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS app_state_macs(
+                name TEXT NOT NULL, index_mac BLOB NOT NULL, value_mac BLOB NOT NULL, PRIMARY KEY(name, index_mac)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS app_state_key_requests(id BLOB PRIMARY KEY, ts INTEGER NOT NULL) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS privacy_tokens(user TEXT PRIMARY KEY, token BLOB NOT NULL, ts INTEGER NOT NULL) WITHOUT ROWID;
             """)
         for suffix in ["", "-wal", "-shm"] { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path + suffix) }
@@ -52,7 +56,8 @@ public final class SessionStore: WAStore, @unchecked Sendable {
             try db.execute(
                 """
                 DELETE FROM device; DELETE FROM identities; DELETE FROM sessions; DELETE FROM pre_keys; DELETE FROM sender_keys;
-                DELETE FROM lid_map; DELETE FROM app_state_keys; DELETE FROM app_state_versions; DELETE FROM privacy_tokens;
+                DELETE FROM lid_map; DELETE FROM app_state_keys; DELETE FROM app_state; DELETE FROM app_state_macs;
+                DELETE FROM app_state_key_requests; DELETE FROM privacy_tokens;
                 """)
         }
     }
@@ -150,13 +155,56 @@ public final class SessionStore: WAStore, @unchecked Sendable {
         try locked { try db.first("SELECT key FROM app_state_keys WHERE id = ?", [.blob(id)], { $0.data(0) }) ?? nil }
     }
 
-    public func appStateVersion(collection: String) throws -> UInt64? {
-        try locked { try db.first("SELECT version FROM app_state_versions WHERE name = ?", [.text(collection)], { UInt64($0.int(0)) }) }
+    public func appStateKeyAsked(id: Data) throws -> Date? {
+        try locked {
+            try db.first("SELECT ts FROM app_state_key_requests WHERE id = ?", [.blob(id)], { Date(timeIntervalSince1970: TimeInterval($0.int(0))) })
+        }
     }
 
-    public func saveAppStateVersion(collection: String, version: UInt64) throws {
+    public func saveAppStateKeyAsked(id: Data, at: Date) throws {
         try locked {
-            try db.run("INSERT OR REPLACE INTO app_state_versions(name, version) VALUES (?, ?)", [.text(collection), .int(Int64(version))])
+            try db.run("INSERT OR REPLACE INTO app_state_key_requests(id, ts) VALUES (?, ?)", [.blob(id), .int(Int64(at.timeIntervalSince1970))])
+        }
+    }
+
+    public func appState(collection: String) throws -> AppStateHash? {
+        try locked {
+            try db.first("SELECT version, hash FROM app_state WHERE name = ?", [.text(collection)]) {
+                AppStateHash(version: UInt64(max(0, $0.int(0))), hash: $0.data(1) ?? Data(count: 128))
+            }
+        }
+    }
+
+    public func appStateValueMAC(collection: String, index: Data) throws -> Data? {
+        try locked {
+            try db.first("SELECT value_mac FROM app_state_macs WHERE name = ? AND index_mac = ?", [.text(collection), .blob(index)], { $0.data(0) }) ?? nil
+        }
+    }
+
+    public func saveAppState(collection: String, state: AppStateHash, filed: [Data: Data?], replacing: Bool) throws {
+        try locked {
+            try db.transaction {
+                if replacing { try db.run("DELETE FROM app_state_macs WHERE name = ?", [.text(collection)]) }
+                for (index, value) in filed {
+                    if let value {
+                        try db.run(
+                            "INSERT OR REPLACE INTO app_state_macs(name, index_mac, value_mac) VALUES (?, ?, ?)",
+                            [.text(collection), .blob(index), .blob(value)])
+                    } else {
+                        try db.run("DELETE FROM app_state_macs WHERE name = ? AND index_mac = ?", [.text(collection), .blob(index)])
+                    }
+                }
+                try db.run(
+                    "INSERT OR REPLACE INTO app_state(name, version, hash) VALUES (?, ?, ?)",
+                    [.text(collection), .int(Int64(state.version)), .blob(state.hash)])
+            }
+        }
+    }
+
+    public func resetAppState(collection: String) throws {
+        try locked {
+            try db.run("DELETE FROM app_state WHERE name = ?", [.text(collection)])
+            try db.run("DELETE FROM app_state_macs WHERE name = ?", [.text(collection)])
         }
     }
 

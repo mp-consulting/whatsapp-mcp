@@ -64,6 +64,10 @@ let package = Package(
             dependencies: ["WhatsAppMCPKit", "WhatsAppFixtures", .product(name: "MCP", package: "swift-sdk")]
         ),
         .testTarget(
+            name: "WhatsAppLinkTests",
+            dependencies: ["WhatsAppLink", "WAProtocol", "WhatsAppStore"]
+        ),
+        .testTarget(
             name: "WhatsAppStoreTests",
             dependencies: ["WhatsAppStore"]
         ),

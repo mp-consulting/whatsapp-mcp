@@ -303,11 +303,7 @@ final class AgentModel {
     private func notify(_ request: ApprovalRequest) {
         guard Bundle.main.bundleIdentifier != nil else { return }
         let content = UNMutableNotificationContent()
-        switch request.action {
-        case .connect: content.title = "Connect an app to your WhatsApp?"
-        case .send: content.title = "Send this message?"
-        default: content.title = "Allow this change?"
-        }
+        content.title = request.action == .connect ? "Connect an app to your WhatsApp?" : request.wording.question
         // The text stays in the app: a notification can show on a locked screen.
         content.subtitle = request.subject.isEmpty ? (request.to.isEmpty ? "" : "To " + request.to.joined(separator: ", ")) : request.subject
         content.body = request.client.map { "Asked by \($0)" } ?? ""

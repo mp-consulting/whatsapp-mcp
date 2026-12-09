@@ -589,7 +589,7 @@ struct ApprovalQueue: View {
                         model.focusedApproval = other.id
                     } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: "message").foregroundStyle(.orange).frame(width: 16)
+                            Image(systemName: other.wording.symbol).foregroundStyle(.orange).frame(width: 16)
                             Text(other.subject.isEmpty ? other.bodyPreview : other.subject).lineLimit(1)
                             Spacer(minLength: 6)
                             // Addresses on one domain differ at the start and the end: cut the middle.
@@ -634,19 +634,12 @@ struct ApprovalBlock: View {
         self.decide = decide
     }
 
-    /// The question and the two answers, by what is asked.
-    var wording: (question: String, yes: String, no: String) {
-        switch request.action {
-        case .send: ("SEND THIS MESSAGE?", "Send", "Don't Send")
-        case .connect: ("CONNECT TO YOUR WHATSAPP?", "Allow", "Deny")
-        default: ("ALLOW THIS CHANGE?", "Go Ahead", "Don't")
-        }
-    }
+    var wording: ApprovalRequest.Wording { request.wording }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(wording.question).font(.caption2.weight(.bold)).tracking(0.5).foregroundStyle(.orange)
+                Text(wording.question.uppercased()).font(.caption2.weight(.bold)).tracking(0.5).foregroundStyle(.orange)
                 if let (index, count) = position {
                     HStack(spacing: 2) {
                         Button { page(-1) } label: { Image(systemName: "chevron.left") }.accessibilityLabel("Previous request")
@@ -667,7 +660,7 @@ struct ApprovalBlock: View {
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 2) {
                 // With several numbers linked, which one sends is part of what is approved.
                 listRow("From", request.from.map { [isolatedLTR($0)] } ?? [])
-                listRow(request.action == .connect ? "Returns to" : "To", request.to.map(isolatedLTR))
+                listRow(wording.toLabel, request.to.map(isolatedLTR))
                 listRow("Cc", request.cc.map(isolatedLTR))
                 listRow("Bcc", request.bcc.map(isolatedLTR))
                 listRow("Files", request.attachments)
@@ -1049,5 +1042,31 @@ struct QRCodeView: View {
             context.fill(path, with: .color(.black))
         }
         .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+extension ApprovalRequest {
+    /// The question, the two answers, what the list of names is, and a symbol: by what is asked, so the button says what it does.
+    struct Wording {
+        var question: String
+        var yes: String
+        var no: String
+        var toLabel = "To"
+        var symbol = "message"
+    }
+
+    var wording: Wording {
+        switch (action, tool) {
+        case (.connect, _): Wording(question: "Connect to your WhatsApp?", yes: "Allow", no: "Deny", toLabel: "Returns to", symbol: "link")
+        case (_, "delete_message"): Wording(question: "Delete this message?", yes: "Delete", no: "Don't Delete", symbol: "trash")
+        case (_, "create_group"): Wording(question: "Create this group?", yes: "Create", no: "Don't Create", toLabel: "With", symbol: "person.3")
+        case (_, "update_group_members"):
+            Wording(question: "Change this group's members?", yes: "Change", no: "Don't Change", toLabel: "Group", symbol: "person.2.badge.gearshape")
+        case (_, "rename_group"): Wording(question: "Rename this group?", yes: "Rename", no: "Don't Rename", toLabel: "Group", symbol: "pencil")
+        case (_, "leave_group"):
+            Wording(question: "Leave this group?", yes: "Leave", no: "Stay", toLabel: "Group", symbol: "rectangle.portrait.and.arrow.right")
+        case (.send, _): Wording(question: "Send this message?", yes: "Send", no: "Don't Send")
+        default: Wording(question: "Allow this change?", yes: "Go Ahead", no: "Don't", symbol: "slider.horizontal.3")
+        }
     }
 }

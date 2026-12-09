@@ -74,6 +74,28 @@ struct Ingest {
         }
     }
 
+    /// What the phone changed besides messages. Flags only touch chats that exist here.
+    func synced(_ changes: [SyncedChange]) throws {
+        var names: [SyncedContact] = []
+        for change in changes { if case .contact(let contact) = change { names.append(contact) } }
+        if !names.isEmpty { try contacts(names) }
+        func address(_ jid: JID) -> String { jid.isGroup || jid.isBroadcast ? jid.description : canonical(jid) }
+        try chats.write { db in
+            for change in changes {
+                switch change {
+                case .contact: break
+                case .muted(let chat, let until):
+                    // "Until turned back on" is kept as a date far away.
+                    let date = until.map { $0 == .distantFuture ? Date(timeIntervalSince1970: 4_102_444_800) : $0 }
+                    try db.setChatFlags(address(chat), mutedUntil: .some(date))
+                case .pinned(let chat, let pinned): try db.setChatFlags(address(chat), pinned: pinned)
+                case .archived(let chat, let archived): try db.setChatFlags(address(chat), archived: archived)
+                case .read(let chat, let read, let at): try db.markRead(chat: address(chat), read, ifNothingAfter: at)
+                }
+            }
+        }
+    }
+
     /// Names from the phone's address book. A contact with no name was removed there: its saved name goes.
     func contacts(_ contacts: [SyncedContact]) throws {
         for contact in contacts {

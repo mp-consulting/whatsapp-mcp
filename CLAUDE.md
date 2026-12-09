@@ -46,7 +46,7 @@ WHATSAPP_MCP_SUPPORT_DIR=<empty dir> whatsapp-mcp demo    # demo chats; then `ca
 - One daemon per account folder (`flock` on `daemon.lock`). It serves one JSON request per connection on `daemon.sock`:
   `{"method","params"}` → `{"ok":true,"result":{}}` or `{"ok":false,"error":""}`. Methods: `status`, `link`, `unlink`,
   `reconnect`, `send_text`, `send_file`, `send_location`, `react`, `edit`, `revoke`, `mark_read`, `download`,
-  `check_numbers`, `refresh_groups`, `stop` (the daemon outlives the app; `build-app.sh --install` stops the old one).
+  `check_numbers`, `refresh_groups`, `create_group`, `group_members`, `rename_group`, `leave_group`, `stop` (the daemon outlives the app; `build-app.sh --install` stops the old one).
 - States: `unlinked` (idle, no connection), `pairing` (QR codes rotate: 60 s, then 20 s each, then the client stops),
   `connecting`, `connected`, `refused` (logged out from the phone, or banned).
 - MCP servers open `chats.sqlite` read-only and start the daemon when it is not running (`DaemonClient.ensureRunning`;
@@ -90,14 +90,23 @@ WHATSAPP_MCP_SUPPORT_DIR=<empty dir> whatsapp-mcp demo    # demo chats; then `ca
   device (`senderKeyRecipients`).
 - Undecryptable messages get a retry receipt (up to 5); peers that ask us to resend get the message from `recentSent`.
 - Media is AES-CBC + HMAC with keys derived (HKDF) from a per-file media key; the servers drop files after a while.
-- App state sync (`Client/AppState.swift`) reads one collection, `critical_unblock_low` (the phone's address book):
-  a snapshot the first time, then patches, at each login and on a `server_sync` notification. Each mutation's value
-  and index MACs are checked; the collection hashes (LTHash, snapshot and patch MACs) are not. Missing keys are
-  asked of the phone (a peer message), at most once a day each. Names land in `contacts.saved_name`.
-- Not implemented: the other app state collections (mute/archive/pin changes made elsewhere), writing app state,
-  issuing privacy tokens, group management, calls, status, newsletters.
-- **Untested against a live account so far** beyond receiving QR codes: pairing, decryption, sending, history sync
-  and media are written from the reference and unit-tested on both ends in memory only.
+- App state sync (`Client/AppState.swift`) reads three collections: `critical_unblock_low` (the phone's address
+  book), `regular_low` (pin, archive, read marks) and `regular_high` (mute). A snapshot the first time, then patches,
+  at each login and on a `server_sync` notification. Each mutation's value and index MACs are checked, and so is the
+  collection hash (LTHash, snapshot and patch MACs; state in `app_state` and `app_state_macs`): a patch that does not
+  fit makes the collection be read again from its snapshot. Missing keys are asked of the phone (a peer message),
+  once a day each; after a day without them, what is readable is stored. Nothing is written to app state: a chat
+  muted or archived here would not show on the phone, so there are no tools for that.
+- Group management (`Client/Groups.swift`, `Tools+Groups.swift`): create, add and remove members, rename, leave. Each
+  goes through the send policy, and at most 10 people per call.
+- Not implemented: writing app state, starred messages and the other collections, issuing privacy tokens, group
+  invitations and settings, calls, status, newsletters.
+- A reaction, an edit, a deletion or a poll vote needs `decrypt-fail="hide"` on every `<enc>` of its stanza (the key
+  distribution parts too): without it WhatsApp acknowledges the message and delivers it to nobody.
+- **Checked on live accounts** (two numbers of the same person, 2026-12-09): pairing, history sync, app state sync,
+  text, image and location to a person, download, reactions, edit and delete, group create, group messages and
+  reactions both ways, removing a member, leaving. **Not yet**: `rename_group`, adding to an existing group, voice
+  notes, documents, a missing app state key, a contact renamed on the phone while connected.
 
 ## Releases
 

@@ -24,6 +24,12 @@ final class FakeMessenger: Messenger, @unchecked Sendable {
         case "mark_read": return ["marked": 2]
         case "download": return ["path": params["id"].map { "/tmp/demo-\($0).bin" } ?? ""]
         case "check_numbers": return ["numbers": ["33655500101": DemoData.lea]]
+        case "create_group":
+            let members = params["members"] as? [String] ?? []
+            return ["group": "120363020000000099@g.us", "name": params["name"] ?? "", "members": Array(members.dropLast()), "not_added": Array(members.suffix(1))]
+        case "group_members":
+            let members = params["members"] as? [String] ?? []
+            return ["results": members.enumerated().map { $0.offset == 0 ? ["jid": $0.element] : ["jid": $0.element, "error": 403] }]
         default: return ["id": "3EB0SENT", "chat": params["chat"] ?? "", "timestamp": 1]
         }
     }
@@ -63,7 +69,7 @@ final class FakeMessenger: Messenger, @unchecked Sendable {
     @Test func toolNamesAreUniqueAndDescribed() {
         let names = toolbox.definitions.map(\.tool.name)
         #expect(Set(names).count == names.count)
-        #expect(names.count == 22)
+        #expect(names.count == 26)
         for definition in toolbox.definitions { #expect((definition.tool.description ?? "").count > 30) }
         let readOnly = WhatsAppToolbox(storeProvider: { [store] _ in store }, accounts: { [Account(id: "default", label: "Main")] }, messenger: messenger,
             settings: SettingsProvider(url: URL(fileURLWithPath: NSTemporaryDirectory() + "whatsapp-ro-\(UUID().uuidString).json")), activity: nil, readOnly: true)
@@ -152,6 +158,70 @@ final class FakeMessenger: Messenger, @unchecked Sendable {
         // Part of a name reads a chat, but never picks who gets a message.
         #expect(await error("send_message", ["to": "Renard", "text": "x"]).contains("Did you mean"))
         #expect((try await call("get_messages", ["chat": "Renard"]))["chat"] as? String == DemoData.plumber)
+    }
+
+    @Test func groupsAreCreatedAndChanged() async throws {
+        let made = try await call("create_group", ["name": " Vacances ", "members": ["Hugo Besson", .string(DemoData.lea), "+44 7700 900999"]])
+        #expect(made["created"] as? Bool == true)
+        #expect(made["group"] as? String == "120363020000000099@g.us")
+        #expect(made["members"] as? Int == 2)
+        #expect((made["not_added"] as? [String])?.count == 1)
+        var sent = try #require(messenger.calls.last)
+        #expect(sent.method == "create_group")
+        #expect(sent.params["name"] as? String == "Vacances")
+        #expect(sent.params["members"] as? [String] == [DemoData.hugo, DemoData.lea, "447700900999@s.whatsapp.net"])
+
+        let changed = try await call("update_group_members", ["group": .string(DemoData.family), "add": ["Hugo Besson", .string(DemoData.ines)], "remove": [.string(DemoData.marc)]])
+        #expect((changed["added"] as? [String])?.count == 1)
+        #expect((changed["removed"] as? [String])?.count == 1)
+        let failed = try #require(changed["failed"] as? [[String: Any]])
+        #expect(failed.count == 1)
+        #expect(failed[0]["why"] as? String == "only accepts invitations")
+        let changes = messenger.calls.suffix(2)
+        #expect(changes.map(\.method) == ["group_members", "group_members"])
+        #expect(changes.map { $0.params["change"] as? String } == ["add", "remove"])
+        #expect(changes.allSatisfy { $0.params["group"] as? String == DemoData.family })
+
+        let renamed = try await call("rename_group", ["group": .string(DemoData.trip), "name": "Lisbonne 2027"])
+        #expect(renamed["renamed"] as? Bool == true)
+        sent = try #require(messenger.calls.last)
+        #expect(sent.method == "rename_group")
+        #expect(sent.params["name"] as? String == "Lisbonne 2027")
+        let left = try await call("leave_group", ["group": .string(DemoData.building)])
+        #expect(left["left"] as? Bool == true)
+        #expect(messenger.calls.last?.method == "leave_group")
+
+        // What must never reach the daemon.
+        let before = messenger.calls.count
+        #expect(await error("create_group", ["name": "X", "members": []]).contains("at least one"))
+        #expect(await error("create_group", ["name": "  ", "members": [.string(DemoData.lea)]]).contains("name"))
+        #expect(await error("create_group", ["name": "X", "members": [.string(DemoData.family)]]).contains("a group, not a person"))
+        #expect(await error("create_group", ["name": "X", "members": .array((0..<11).map { .string("+3365550\(1000 + $0)") })]).contains("At most 10"))
+        #expect(await error("update_group_members", ["group": .string(DemoData.lea), "add": [.string(DemoData.hugo)]]).contains("not a group"))
+        #expect(await error("update_group_members", ["group": .string(DemoData.family)]).contains("add, to remove"))
+        #expect(await error("update_group_members", ["group": .string(DemoData.family), "add": [.string(DemoData.hugo)], "remove": [.string(DemoData.hugo)]]).contains("both"))
+        #expect(await error("rename_group", ["group": .string(DemoData.family), "name": .string(String(repeating: "x", count: 101))]).contains("100 characters"))
+        #expect(messenger.calls.count == before)
+    }
+
+    @Test func groupChangesFollowTheSendPolicy() async throws {
+        let folder = NSTemporaryDirectory() + "whatsapp-nogroups-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        var settings = Settings()
+        settings.sendPolicy = .never
+        try settings.save(to: URL(fileURLWithPath: folder + "/settings.json"))
+        let strict = WhatsAppToolbox(
+            storeProvider: { [store] _ in store }, accounts: { [Account(id: "default", label: "Main")] }, messenger: messenger,
+            settings: SettingsProvider(url: URL(fileURLWithPath: folder + "/settings.json")), activity: nil)
+        for (tool, arguments) in [
+            ("create_group", ["name": "X", "members": [.string(DemoData.lea)]] as [String: Value]),
+            ("update_group_members", ["group": .string(DemoData.family), "remove": [.string(DemoData.marc)]]),
+            ("rename_group", ["group": .string(DemoData.family), "name": "Y"]), ("leave_group", ["group": .string(DemoData.family)]),
+        ] {
+            let result = await strict.call(tool, arguments: arguments)
+            #expect(result.isError == true)
+        }
+        #expect(messenger.calls.isEmpty)
     }
 
     @Test func sendPolicyNeverRefuses() async throws {

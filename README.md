@@ -58,6 +58,7 @@ Or from a terminal: `whatsapp-mcp link`, then `whatsapp-mcp install`.
 | Overview | `unread_overview`, `needs_response`, `awaiting_reply`, `chat_statistics`, `wait_for_message`, `whatsapp_status` |
 | Send | `send_message`, `send_file`, `send_location`, `edit_message` |
 | Change | `react_to_message`, `mark_read`, `delete_message` |
+| Groups | `create_group`, `update_group_members`, `rename_group`, `leave_group` |
 | Files | `save_attachment`, `export_chat`, `check_numbers` |
 
 Search understands words, a sender, a chat, a period and a kind (`document`, `image`, `link`, `voice`…). Photos,
@@ -67,8 +68,9 @@ videos, documents and voice notes are downloaded when you ask to save them.
 Each keeps its own chats. Every tool takes `account`; reading defaults to the first number, and sending always asks
 which one when there are several.
 
-Not there yet: creating or managing groups, status updates, calls, and muting or archiving chats. Contact names
-come from the phone's address book, then from the names people set for themselves.
+Not there yet: status updates, calls, group invitations, and muting or archiving a chat from here (what you mute,
+archive, pin or mark as read on the phone does show). Contact names come from the phone's address book, then from the
+names people set for themselves.
 
 ## Skills
 

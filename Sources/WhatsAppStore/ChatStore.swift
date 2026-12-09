@@ -182,6 +182,33 @@ extension ChatStore.Writer {
         for group in stored where !current.contains(group) { try removeGroupMember(group: group, member: member) }
     }
 
+    /// A chat deleted on the phone: its messages up to `date` go, and the chat itself when nothing is left in it.
+    /// `forgetGroup`: the account is no longer in that group, so what is known of the group goes too.
+    /// Returns the files that were downloaded for the messages that went.
+    @discardableResult
+    public func deleteChat(_ jid: String, through date: Date, forgetGroup: Bool = false) throws -> [String] {
+        var files: [String] = []
+        try db.query("SELECT local_path FROM messages WHERE chat = ?1 AND ts <= ?2 AND local_path IS NOT NULL", [.text(jid), ChatStore.seconds(date)]) {
+            files.append($0.string(0))
+        }
+        try db.run(
+            "DELETE FROM reactions WHERE chat = ?1 AND message_id IN (SELECT id FROM messages WHERE chat = ?1 AND ts <= ?2)",
+            [.text(jid), ChatStore.seconds(date)])
+        try db.run("DELETE FROM messages WHERE chat = ?1 AND ts <= ?2", [.text(jid), ChatStore.seconds(date)])
+        var left = 0
+        try db.query("SELECT count(*) FROM messages WHERE chat = ?", [.text(jid)]) { left = Int($0.int(0)) }
+        guard left == 0 else { return files }
+        // A chat that only has its row (nothing of it was read yet) and is newer than the deletion stays.
+        try db.run("DELETE FROM chats WHERE jid = ?1 AND (last_message_at IS NULL OR last_message_at <= ?2)", [.text(jid), ChatStore.seconds(date)])
+        var kept = 0
+        try db.query("SELECT count(*) FROM chats WHERE jid = ?", [.text(jid)]) { kept = Int($0.int(0)) }
+        if forgetGroup, kept == 0 {
+            try db.run("DELETE FROM group_members WHERE group_jid = ?", [.text(jid)])
+            try db.run("DELETE FROM groups WHERE jid = ?", [.text(jid)])
+        }
+        return files
+    }
+
     /// Changes flags of a chat that exists; unlike ``upsertChat`` it never makes one.
     public func setChatFlags(_ jid: String, archived: Bool? = nil, pinned: Bool? = nil, mutedUntil: Date?? = nil) throws {
         if let archived { try db.run("UPDATE chats SET archived = ? WHERE jid = ?", [.int(archived ? 1 : 0), .text(jid)]) }

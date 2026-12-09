@@ -58,6 +58,7 @@ Or from a terminal: `whatsapp-mcp link`, then `whatsapp-mcp install`.
 | Overview | `unread_overview`, `needs_response`, `awaiting_reply`, `chat_statistics`, `wait_for_message`, `whatsapp_status` |
 | Send | `send_message`, `send_file`, `send_location`, `edit_message` |
 | Change | `react_to_message`, `mark_read`, `delete_message` |
+| Chats | `update_chat` (mute, pin, archive), `delete_chat` |
 | Groups | `create_group`, `update_group_members` (add, remove, make admin), `rename_group`, `leave_group`, `group_invite_link` |
 | Files | `save_attachment`, `export_chat`, `check_numbers` |
 

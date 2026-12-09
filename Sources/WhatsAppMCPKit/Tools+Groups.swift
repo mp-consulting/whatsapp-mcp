@@ -90,11 +90,11 @@ extension WhatsAppToolbox {
     }
 
     /// The send policy for a change other people see; may wait for approval in the menu bar app.
-    private func authorizeGroupChange(tool: String, title: String, to: [String], text: String, what: String) async throws {
+    func authorizeGroupChange(tool: String, title: String, to: [String], text: String, what: String, also: String = "changes to groups") async throws {
         try requireChanges()
         switch settings.current.sendPolicy {
         case .allow: return
-        case .never: throw ToolError("Sending is turned off (send policy \"never\"), and so are changes to groups.")
+        case .never: throw ToolError("Sending is turned off (send policy \"never\"), and so are \(also).")
         case .confirm:
             try await askUser(
                 ApprovalRequest(

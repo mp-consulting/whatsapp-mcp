@@ -32,6 +32,83 @@ public enum SyncedChange: Sendable, Equatable {
     case archived(chat: JID, Bool)
     /// Marked read (or unread) by hand, at `at`.
     case read(chat: JID, Bool, at: Date)
+    /// The chat was deleted, with every message up to `through`.
+    case deleted(chat: JID, through: Date)
+}
+
+/// The newest message of a chat, which the phone checks a change against: it ignores an archive or a deletion that
+/// does not know about a later message.
+public struct LastMessage: Sendable, Equatable {
+    public var id: String
+    public var isFromMe: Bool
+    public var sender: JID?
+    public var date: Date
+
+    public init(id: String, isFromMe: Bool, sender: JID?, date: Date) {
+        self.id = id
+        self.isFromMe = isFromMe
+        self.sender = sender
+        self.date = date
+    }
+}
+
+/// A change to a chat that this device writes, for the phone and the other devices to follow.
+public enum ChatStateChange: Sendable, Equatable {
+    /// `until` nil: not muted; `.distantFuture`: until turned back on.
+    case mute(until: Date?)
+    case pin(Bool)
+    case archive(Bool, last: LastMessage?)
+    case delete(last: LastMessage?)
+}
+
+/// One entry to write into a collection.
+struct AppStateWrite {
+    var index: [String]
+    /// A number WhatsApp fixes per kind of entry.
+    var version: Int
+    /// The field of `SyncActionValue` the action goes in, and the action.
+    var field: Int
+    var action: Data
+
+    /// What a change to a chat is written as, and in which collection.
+    static func writes(for change: ChatStateChange, chat: JID) -> (collection: String, writes: [AppStateWrite]) {
+        let jid = chat.nonAD.description
+        func range(_ last: LastMessage?) -> ProtoWriter {
+            let seconds = Int((last?.date ?? Date()).timeIntervalSince1970)
+            return ProtoWriter { range in
+                range.int(1, seconds)
+                if let last {
+                    range.message(3) {
+                        $0.message(1, MessageBuilder.key(chat: chat, id: last.id, fromMe: last.isFromMe, sender: last.sender))
+                        $0.int(2, seconds)
+                    }
+                }
+            }
+        }
+        func pin(_ pinned: Bool) -> AppStateWrite {
+            AppStateWrite(index: ["pin_v1", jid], version: 5, field: 5, action: ProtoWriter { $0.bool(1, pinned) }.data)
+        }
+        switch change {
+        case .mute(let until):
+            let end: Int? = until.map { $0 == .distantFuture ? -1 : Int($0.timeIntervalSince1970 * 1000) }
+            let action = ProtoWriter {
+                $0.bool(1, until != nil)
+                $0.int(2, end)
+            }
+            return ("regular_high", [AppStateWrite(index: ["mute", jid], version: 2, field: 4, action: action.data)])
+        case .pin(let pinned): return ("regular_low", [pin(pinned)])
+        case .archive(let archived, let last):
+            let action = ProtoWriter {
+                $0.bool(1, archived)
+                $0.message(2, range(last))
+            }
+            // An archived chat is not pinned.
+            return ("regular_low", [AppStateWrite(index: ["archive", jid], version: 3, field: 17, action: action.data)] + (archived ? [pin(false)] : []))
+        case .delete(let last):
+            // "1": its media goes too, as when a chat is deleted on the phone.
+            return ("regular_high", [AppStateWrite(index: ["deleteChat", jid, "1"], version: 6, field: 22, action: ProtoWriter { $0.message(1, range(last)) }.data)])
+        }
+    }
 }
 
 /// The five keys one app state sync key expands to.
@@ -69,6 +146,47 @@ struct AppStateKeys {
         var data = patch.snapshotMAC ?? Data()
         for mutation in patch.mutations { data += mutation.valueMAC }
         return Hash.hmacSHA256(key: patchMAC, data + AppStateHash.bytes(patch.version) + Data(name.utf8))
+    }
+}
+
+extension AppStatePatch {
+    /// A patch this device writes on top of `state`: sealed, hashed and signed as the phone would. Returns the
+    /// `SyncdPatch` to send (mutations 2, snapshot MAC 4, patch MAC 5, key id 6) and the state it leads to.
+    static func encode(
+        _ writes: [AppStateWrite], name: String, state: AppStateHash, keyID: Data, keys: AppStateKeys, at date: Date = Date(),
+        iv: () -> Data = { Random.bytes(16) }, stored: (Data) throws -> Data?
+    ) throws -> (patch: Data, state: AppStateHash) {
+        var records: [Data] = []
+        var mutations: [AppStateMutation] = []
+        for write in writes {
+            let value = ProtoWriter {
+                $0.int(1, Int(date.timeIntervalSince1970 * 1000))
+                $0.bytes(write.field, write.action)
+            }.data
+            let record = try AppStateMutation.seal(
+                index: write.index, action: value, operation: .set, keyID: keyID, keys: keys, iv: iv(), version: write.version).data
+            guard let mutation = AppStateMutation(record: try ProtoMessage(record), operation: .set) else { throw WAError("an app state entry could not be built") }
+            records.append(record)
+            mutations.append(mutation)
+        }
+        var next = state
+        _ = try next.apply(mutations, stored: stored)
+        next.version = state.version + 1
+        var patch = AppStatePatch(version: next.version, mutations: mutations, keyID: keyID)
+        patch.snapshotMAC = keys.snapshotMAC(next, name: name)
+        patch.patchMAC = keys.patchMAC(patch, name: name)
+        let data = ProtoWriter { writer in
+            for record in records {
+                writer.message(2) {
+                    $0.uint(1, UInt64(AppStateMutation.Operation.set.rawValue))
+                    $0.bytes(2, record)
+                }
+            }
+            writer.bytes(4, patch.snapshotMAC)
+            writer.bytes(5, patch.patchMAC)
+            writer.message(6) { $0.bytes(1, keyID) }
+        }.data
+        return (data, next)
     }
 }
 
@@ -155,12 +273,14 @@ struct AppStateMutation {
     }
 
     /// Seals an action the way the phone does (tests, and the in-memory other end).
-    static func seal(index: [String], action: Data, operation: Operation, keyID: Data, keys: AppStateKeys, iv: Data = Random.bytes(16)) throws -> ProtoWriter {
+    static func seal(
+        index: [String], action: Data, operation: Operation, keyID: Data, keys: AppStateKeys, iv: Data = Random.bytes(16), version: Int = 2
+    ) throws -> ProtoWriter {
         let rawIndex = try JSONSerialization.data(withJSONObject: index)
         let plaintext = ProtoWriter { writer in
             writer.bytes(1, rawIndex)
             writer.bytes(2, action)
-            writer.int(4, 2)
+            writer.int(4, version)
         }.data
         let content = iv + (try AESCBC.encrypt(plaintext, key: keys.valueEncryption, iv: iv))
         let value = content + keys.contentMAC(operation: operation, content: content, keyID: keyID)
@@ -259,6 +379,12 @@ struct AppStatePatchList {
             case "archive":
                 guard !isSet || action.has(17) else { continue }
                 changes.append(.archived(chat: jid, isSet && action.message(17)?.bool(1) == true))
+            case "deleteChat":
+                // DeleteChatAction (22): the range's last message time (1, seconds) says how far the deletion goes.
+                guard isSet else { continue }
+                let seconds = action.message(22)?.message(1)?.int(1) ?? (action.int(1) ?? 0) / 1000
+                guard seconds > 0 else { continue }
+                changes.append(.deleted(chat: jid, through: Date(timeIntervalSince1970: TimeInterval(seconds))))
             case "markChatAsRead":
                 // The value's own timestamp (1, milliseconds) says when: an old mark must not hide newer messages.
                 guard isSet, let mark = action.message(20), let at = action.int(1) else { continue }
@@ -352,6 +478,8 @@ extension WAClient {
                         wantsSnapshot = true
                         continue rounds
                     }
+                    // The key the phone signs with now is the one this device writes with.
+                    if !patch.isSnapshot, let used = patch.keyID { try? store.markAppStateKeyUsed(id: used, at: Date()) }
                     let read = AppStatePatchList.changes(in: patch.mutations, keys: keys)
                     guard generation == appStateGenerations[name, default: 0] else {
                         // What an earlier patch said could not be kept: this pass is void, the next reads from the start.
@@ -371,6 +499,68 @@ extension WAClient {
         } catch {
             log("\(name) sync failed: \(error)")
         }
+    }
+
+    // MARK: Writing
+
+    /// Writes a change to a chat (mute, pin, archive, delete) so the phone and the other devices follow. What it changes
+    /// here comes back through the usual sync, as a `.synced` event.
+    public func setChatState(_ chat: JID, _ change: ChatStateChange) async throws {
+        // The phone files a person's chat under the address it last used with them.
+        var target = chat.nonAD
+        if !target.isGroup {
+            let phone = canonical(target)
+            target = chatAddress[phone] ?? (try? store.lid(forPhone: phone)) ?? target
+        }
+        let (name, writes) = AppStateWrite.writes(for: change, chat: target)
+        try await writeAppState(name, writes)
+    }
+
+    func writeAppState(_ name: String, _ writes: [AppStateWrite], retry: Bool = true) async throws {
+        guard isLoggedIn else { throw WAError("not connected to WhatsApp") }
+        // One at a time per collection: a pass that is reading it moves the state this is built on.
+        var waited = 0
+        while appStateSyncing.contains(name) {
+            guard waited < 150 else { throw WAError("the \(name) collection is still being read; try again in a moment") }
+            waited += 1
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        appStateSyncing.insert(name)
+        let conflict: Bool
+        do {
+            conflict = try await sendPatch(name, writes)
+        } catch {
+            appStateSyncing.remove(name)
+            throw error
+        }
+        appStateSyncing.remove(name)
+        // Read what the server now holds: this device's own patch, or the ones that got in before it.
+        await syncAppState([name])
+        if conflict {
+            guard retry else { throw WAError("WhatsApp keeps refusing the change: the phone is changing the same thing. Try again.") }
+            try await writeAppState(name, writes, retry: false)
+        }
+    }
+
+    /// Sends one patch. True when the server refused it because another device wrote first (409).
+    private func sendPatch(_ name: String, _ writes: [AppStateWrite]) async throws -> Bool {
+        guard let state = try store.appState(collection: name), state.version > 0 else {
+            throw WAError("the phone's state (\(name)) has not been read yet; try again in a moment")
+        }
+        guard let keyID = try store.latestAppStateKeyID(), let keyData = try store.appStateKey(id: keyID) else {
+            throw WAError("the phone has not shared the keys this needs yet")
+        }
+        let encoded = try AppStatePatch.encode(writes, name: name, state: state, keyID: keyID, keys: AppStateKeys(keyData: keyData)) {
+            try self.store.appStateValueMAC(collection: name, index: $0)
+        }
+        let attrs: [String: Node.Attr] = ["name": .string(name), "version": .string(String(state.version)), "return_snapshot": "false"]
+        let reply = try await sendIQ(
+            namespace: "w:sync:app:state", type: "set", content: [Node("sync", [:], [Node("collection", attrs, [Node("patch", [:], encoded.patch)])])])
+        guard let collection = reply.child("sync")?.child("collection") else { throw WAError("WhatsApp did not answer the change") }
+        guard collection.string("type") == "error" else { return false }
+        let code = collection.child("error")?.int("code")
+        if code == 409 { return true }
+        throw WAError("WhatsApp refused the change (\(code.map(String.init) ?? "no code"))")
     }
 
     /// Asks for a collection: its snapshot, or the patches after `version`.

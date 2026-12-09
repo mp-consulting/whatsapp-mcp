@@ -315,4 +315,91 @@ import Testing
         // A new unknown key beside the old one makes it wait again.
         #expect(await client.askedLongAgo(for: [keyID, Data([9])], now: now.addingTimeInterval(200_000)) == false)
     }
+
+    // MARK: Writing
+
+    /// A whole patch, byte for byte, against values worked out apart from this code (Python and openssl, from the
+    /// reference's formulas): fixed key, IV and date.
+    @Test func aWrittenPatchMatchesTheReference() throws {
+        let chat = try #require(JID(anna))
+        let (name, writes) = AppStateWrite.writes(for: .mute(until: .distantFuture), chat: chat)
+        #expect(name == "regular_high")
+        let encoded = try AppStatePatch.encode(
+            writes, name: name, state: AppStateHash(version: 4), keyID: keyID, keys: keys, at: Date(timeIntervalSince1970: 1_780_000_000),
+            iv: { Data(repeating: 0x22, count: 16) }, stored: { _ in nil })
+        #expect(encoded.patch.count == 266)
+        #expect(hex(Hash.sha256(encoded.patch)) == "977fa338a402012a38fb514d8694742e9ab84faf88018f65d5ffcdbd5026b172")
+        #expect(encoded.state.version == 5)
+        #expect(hex(Hash.sha256(encoded.state.hash)) == "cfab1c2c78c0b8f3b39797f54452be0565675fbc47f779b5215bbb7066bdc616")
+        let patch = try ProtoMessage(encoded.patch)
+        #expect(hex(patch.bytes(4) ?? Data()) == "76661cda7c26af9b424f7e05789e50e6f54d808865681ecc75458c59f56eb50c")
+        #expect(hex(patch.bytes(5) ?? Data()) == "8f35558073342bf5f850d31d16bd75b9299ec884b6bd24adeadeca460f27b80f")
+    }
+
+    /// What this device writes, read back the way the phone's patches are read: it verifies and says the same thing.
+    @Test func whatIsWrittenReadsBackAsTheSameChange() async throws {
+        let chat = try #require(JID(anna))
+        let group = try #require(JID("120363000000000001@g.us"))
+        let last = LastMessage(id: "M9", isFromMe: false, sender: chat, date: Date(timeIntervalSince1970: 1_780_000_500))
+        let until = Date(timeIntervalSince1970: 1_780_100_000)
+        let cases: [(ChatStateChange, JID, String, [SyncedChange])] = [
+            (.mute(until: until), chat, "regular_high", [.muted(chat: chat, until: until)]),
+            (.mute(until: .distantFuture), chat, "regular_high", [.muted(chat: chat, until: .distantFuture)]),
+            (.mute(until: nil), chat, "regular_high", [.muted(chat: chat, until: nil)]),
+            (.pin(true), group, "regular_low", [.pinned(chat: group, true)]),
+            (.archive(true, last: last), chat, "regular_low", [.archived(chat: chat, true), .pinned(chat: chat, false)]),
+            (.archive(false, last: nil), chat, "regular_low", [.archived(chat: chat, false)]),
+            (.delete(last: last), group, "regular_high", [.deleted(chat: group, through: last.date)]),
+        ]
+        for (change, target, collection, expected) in cases {
+            let (name, writes) = AppStateWrite.writes(for: change, chat: target)
+            #expect(name == collection)
+            // On top of a collection that already holds an older value under the same index.
+            var state = AppStateHash(version: 11)
+            let older = try AppStateMutation(record: try ProtoMessage(AppStateMutation.seal(index: writes[0].index, action: Data(), operation: .set, keyID: keyID, keys: keys).data), operation: .set)
+            var filed = state.apply([try #require(older)]) { _ in nil }.compactMapValues { $0 }
+            let encoded = try AppStatePatch.encode(writes, name: name, state: state, keyID: keyID, keys: keys) { filed[$0] }
+            // The server gives the patch its version; the rest comes back as sent.
+            let sent = try ProtoMessage(encoded.patch)
+            let withVersion = ProtoWriter { patch in
+                patch.message(1) { $0.uint(1, UInt64(12)) }
+                for mutation in sent.messages(2) { patch.message(2, ProtoWriter { $0.uint(1, mutation.uint(1)); $0.bytes(2, mutation.bytes(2)) }) }
+                patch.bytes(4, sent.bytes(4))
+                patch.bytes(5, sent.bytes(5))
+                patch.bytes(6, sent.bytes(6))
+            }.data
+            let list = try await WAClient.patchList(from: Node("collection", ["name": .string(name)], [Node("patches", [:], [Node("patch", [:], withVersion)])])) { _ in Data() }
+            let patch = try #require(list.patches.first)
+            #expect(patch.version == 12)
+            let after = try patch.verify(name: name, state: &state, keys: { _ in self.keys }) { filed[$0] }
+            #expect(state == encoded.state)
+            for (index, value) in after { filed[index] = value }
+            #expect(filed.count == writes.count)
+            let read = AppStatePatchList.changes(in: patch.mutations) { _ in self.keys }
+            #expect(read.unreadable == 0)
+            #expect(read.changes == expected)
+        }
+    }
+
+    @Test func theNewestKeySigns() throws {
+        let store = MemoryWAStore()
+        #expect(try store.latestAppStateKeyID() == nil)
+        // No dates: the counter a key id ends with decides.
+        try store.saveAppStateKey(id: Data([0, 1, 0, 0, 0, 3]), key: Data([3]), date: nil)
+        try store.saveAppStateKey(id: Data([0, 9, 0, 0, 0, 2]), key: Data([2]), date: nil)
+        #expect(try store.latestAppStateKeyID() == Data([0, 1, 0, 0, 0, 3]))
+        // A key the phone was seen signing with wins over that.
+        try store.markAppStateKeyUsed(id: Data([0, 9, 0, 0, 0, 2]), at: Date(timeIntervalSince1970: 1_780_000_000))
+        #expect(try store.latestAppStateKeyID() == Data([0, 9, 0, 0, 0, 2]))
+        // And a newer key over both; an unknown id is not made up.
+        try store.saveAppStateKey(id: Data([0, 1, 0, 0, 0, 1]), key: Data([1]), date: Date(timeIntervalSince1970: 1_790_000_000))
+        try store.markAppStateKeyUsed(id: Data([7, 7, 7, 7, 7, 7]), at: Date(timeIntervalSince1970: 1_800_000_000))
+        #expect(try store.latestAppStateKeyID() == Data([0, 1, 0, 0, 0, 1]))
+        #expect(try store.appStateKey(id: Data([7, 7, 7, 7, 7, 7])) == nil)
+    }
+
+    @Test func nothingIsWrittenWithoutAConnection() async throws {
+        let client = try WAClient(store: MemoryWAStore())
+        await #expect(throws: WAError.self) { try await client.setChatState(try #require(JID(self.anna)), .pin(true)) }
+    }
 }

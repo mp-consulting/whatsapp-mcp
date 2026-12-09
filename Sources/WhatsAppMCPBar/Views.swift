@@ -1065,6 +1065,7 @@ extension ApprovalRequest {
                 question: subject.hasPrefix("Change the admins") ? "Change this group's admins?" : "Change this group's members?", yes: "Change",
                 no: "Don't Change", toLabel: "Group", symbol: "person.2.badge.gearshape")
         case (_, "rename_group"): Wording(question: "Rename this group?", yes: "Rename", no: "Don't Rename", toLabel: "Group", symbol: "pencil")
+        case (_, "delete_chat"): Wording(question: "Delete this chat?", yes: "Delete", no: "Keep", toLabel: "Chat", symbol: "trash")
         case (_, "group_invite_link"):
             Wording(question: "Replace this group's link?", yes: "Replace", no: "Keep", toLabel: "Group", symbol: "link")
         case (_, "leave_group"):

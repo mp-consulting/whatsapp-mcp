@@ -30,7 +30,10 @@ public protocol WAStore: Sendable {
     func phone(forLID lid: JID) throws -> JID?
     func lid(forPhone phone: JID) throws -> JID?
 
-    func saveAppStateKey(id: Data, key: Data) throws
+    /// `date`: when the phone made the key, or last signed something with it. The newest one signs what this device writes.
+    func saveAppStateKey(id: Data, key: Data, date: Date?) throws
+    func markAppStateKeyUsed(id: Data, at date: Date) throws
+    func latestAppStateKeyID() throws -> Data?
 
     /// The token a contact issued, which WhatsApp wants on messages to them.
     func savePrivacyToken(user: JID, token: Data, date: Date) throws
@@ -59,6 +62,7 @@ public final class MemoryWAStore: WAStore, @unchecked Sendable {
     private var lidToPhone: [JID: JID] = [:]
     private var phoneToLID: [JID: JID] = [:]
     private var appStateKeys: [Data: Data] = [:]
+    private var appStateKeyDates: [Data: Date] = [:]
     private var appStates: [String: AppStateHash] = [:]
     private var appStateMACs: [String: [Data: Data]] = [:]
     private var appStateAsked: [Data: Date] = [:]
@@ -77,6 +81,7 @@ public final class MemoryWAStore: WAStore, @unchecked Sendable {
             senderKeys = [:]
             privacyTokens = [:]
             appStateKeys = [:]
+            appStateKeyDates = [:]
             appStates = [:]
             appStateMACs = [:]
             appStateAsked = [:]
@@ -121,7 +126,23 @@ public final class MemoryWAStore: WAStore, @unchecked Sendable {
     public func savePrivacyToken(user: JID, token: Data, date: Date) throws { lock.withLock { privacyTokens[user] = (token, date) } }
     public func privacyToken(user: JID) throws -> (token: Data, date: Date)? { lock.withLock { privacyTokens[user] } }
 
-    public func saveAppStateKey(id: Data, key: Data) throws { lock.withLock { appStateKeys[id] = key } }
+    public func saveAppStateKey(id: Data, key: Data, date: Date?) throws {
+        lock.withLock {
+            appStateKeys[id] = key
+            if let date { appStateKeyDates[id] = max(date, appStateKeyDates[id] ?? .distantPast) }
+        }
+    }
+    public func markAppStateKeyUsed(id: Data, at date: Date) throws {
+        lock.withLock { if appStateKeys[id] != nil { appStateKeyDates[id] = max(date, appStateKeyDates[id] ?? .distantPast) } }
+    }
+    public func latestAppStateKeyID() throws -> Data? {
+        lock.withLock {
+            appStateKeys.keys.max { a, b in
+                let (x, y) = (appStateKeyDates[a] ?? .distantPast, appStateKeyDates[b] ?? .distantPast)
+                return x != y ? x < y : a.suffix(4).lexicographicallyPrecedes(b.suffix(4))
+            }
+        }
+    }
     public func appStateKey(id: Data) throws -> Data? { lock.withLock { appStateKeys[id] } }
     public func appStateKeyAsked(id: Data) throws -> Date? { lock.withLock { appStateAsked[id] } }
     public func saveAppStateKeyAsked(id: Data, at: Date) throws { lock.withLock { appStateAsked[id] = at } }

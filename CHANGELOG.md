@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- New tool `update_chat`: mute, pin or archive a chat. The phone and the other devices follow.
+- New tool `delete_chat`: delete a chat with its history, on the phone too, after the user's OK (29 tools in all).
+- A chat deleted on the phone is deleted here as well.
+
 ## 0.1.2 (2026-12-09)
 
 - `update_group_members` also makes members admins and plain members again (`promote`, `demote`).

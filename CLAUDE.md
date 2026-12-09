@@ -46,7 +46,8 @@ WHATSAPP_MCP_SUPPORT_DIR=<empty dir> whatsapp-mcp demo    # demo chats; then `ca
 - One daemon per account folder (`flock` on `daemon.lock`). It serves one JSON request per connection on `daemon.sock`:
   `{"method","params"}` → `{"ok":true,"result":{}}` or `{"ok":false,"error":""}`. Methods: `status`, `link`, `unlink`,
   `reconnect`, `send_text`, `send_file`, `send_location`, `react`, `edit`, `revoke`, `mark_read`, `download`,
-  `check_numbers`, `refresh_groups`, `create_group`, `group_members`, `rename_group`, `leave_group`, `group_invite`, `stop` (the daemon outlives the app; `build-app.sh --install` stops the old one).
+  `check_numbers`, `refresh_groups`, `create_group`, `group_members`, `rename_group`, `leave_group`, `group_invite`,
+  `chat_state`, `delete_chat`, `stop` (the daemon outlives the app; `build-app.sh --install` stops the old one).
 - States: `unlinked` (idle, no connection), `pairing` (QR codes rotate: 60 s, then 20 s each, then the client stops),
   `connecting`, `connected`, `refused` (logged out from the phone, or banned).
 - MCP servers open `chats.sqlite` read-only and start the daemon when it is not running (`DaemonClient.ensureRunning`;
@@ -95,13 +96,17 @@ WHATSAPP_MCP_SUPPORT_DIR=<empty dir> whatsapp-mcp demo    # demo chats; then `ca
   at each login and on a `server_sync` notification. Each mutation's value and index MACs are checked, and so is the
   collection hash (LTHash, snapshot and patch MACs; state in `app_state` and `app_state_macs`): a patch that does not
   fit makes the collection be read again from its snapshot. Missing keys are asked of the phone (a peer message),
-  once a day each; after a day without them, what is readable is stored. Nothing is written to app state: a chat
-  muted or archived here would not show on the phone, so there are no tools for that.
+  once a day each; after a day without them, what is readable is stored.
+- Writing app state (`setChatState`, `AppStatePatch.encode`; tools in `Tools+Chats.swift`): mute (`regular_high`),
+  pin and archive (`regular_low`), delete a chat (`regular_high`, index `deleteChat`). One patch on top of the
+  stored version, signed with the phone's newest key (`latestAppStateKeyID`; this device makes no keys), then the
+  collection is read again, which is how the new state is filed. A 409 (another device wrote first) is retried once.
+  A group's chat is only deleted after leaving it. `delete_chat` goes through the send policy; `update_chat` does not.
 - Group management (`Client/Groups.swift`, `Tools+Groups.swift`): create, add and remove members, make and
   unmake admins, rename, leave, each through the send policy, at most 10 people per call. The invitation link is read
   without an OK (it asks WhatsApp, so it is a change tool) and replaced only with one. When someone leaves or is
   removed (by anyone), the group's sender key is dropped, so the next message goes out under a new one.
-- Not implemented: writing app state, starred messages and the other collections, issuing privacy tokens, joining
+- Not implemented: starring, clearing a chat, deleting a message for me and the other collections, issuing privacy tokens, joining
   a group by its link, invitations sent to one person, group settings, calls, status, newsletters.
 - A reaction, an edit, a deletion or a poll vote needs `decrypt-fail="hide"` on every `<enc>` of its stanza (the key
   distribution parts too): without it WhatsApp acknowledges the message and delivers it to nobody.

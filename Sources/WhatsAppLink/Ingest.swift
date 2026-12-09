@@ -80,6 +80,10 @@ struct Ingest {
         for change in changes { if case .contact(let contact) = change { names.append(contact) } }
         if !names.isEmpty { try contacts(names) }
         func address(_ jid: JID) -> String { jid.isGroup || jid.isBroadcast ? jid.description : canonical(jid) }
+        // Read before the write opens: the store is not entered twice.
+        let mine = Set((try? chats.groups(with: own)) ?? [])
+        var files: [String] = []
+        defer { Ingest.removeDownloads(files) }
         try chats.write { db in
             for change in changes {
                 switch change {
@@ -91,9 +95,22 @@ struct Ingest {
                 case .pinned(let chat, let pinned): try db.setChatFlags(address(chat), pinned: pinned)
                 case .archived(let chat, let archived): try db.setChatFlags(address(chat), archived: archived)
                 case .read(let chat, let read, let at): try db.markRead(chat: address(chat), read, ifNothingAfter: at)
+                case .deleted(let chat, let through): files += try delete(db, chat: address(chat), through: through, stillIn: mine.contains(address(chat)))
                 }
             }
         }
+    }
+
+    /// A chat deleted on the phone or from here. A group this number is still in keeps its row: it is still a group of theirs.
+    /// Returns the downloaded files of what went, for ``removeDownloads(_:)`` once the write is through.
+    func delete(_ db: ChatStore.Writer, chat: String, through: Date, stillIn: Bool) throws -> [String] {
+        try db.deleteChat(chat, through: through, forgetGroup: chat.hasSuffix("@g.us") && !stillIn)
+    }
+
+    /// Removes files this daemon downloaded. A file the user sent from elsewhere on the Mac is theirs and stays.
+    static func removeDownloads(_ files: [String]) {
+        let folder = StorePaths.mediaDirectory.standardizedFileURL.path + "/"
+        for file in files where URL(fileURLWithPath: file).standardizedFileURL.path.hasPrefix(folder) { try? FileManager.default.removeItem(atPath: file) }
     }
 
     /// Names from the phone's address book. A contact with no name was removed there: its saved name goes.

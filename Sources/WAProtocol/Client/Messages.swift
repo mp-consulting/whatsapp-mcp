@@ -209,7 +209,9 @@ extension WAClient {
             if let share = control.message(7) {
                 for key in share.messages(1) {
                     guard let id = key.message(1)?.bytes(1), let data = key.message(2)?.bytes(1) else { continue }
-                    try store.saveAppStateKey(id: id, key: data)
+                    // The key's own timestamp (3) is in milliseconds.
+                    let made = key.message(2)?.int(3).flatMap { $0 > 0 ? Date(timeIntervalSince1970: TimeInterval($0) / 1000) : nil }
+                    try store.saveAppStateKey(id: id, key: data, date: made)
                 }
                 // With its keys, the address book can be read (for the first time, or after asking for a key).
                 Task { await self.syncAppState() }

@@ -30,6 +30,12 @@ final class FakeMessenger: Messenger, @unchecked Sendable {
         case "create_group":
             let members = params["members"] as? [String] ?? []
             return ["group": "120363020000000099@g.us", "name": params["name"] ?? "", "members": Array(members.dropLast()), "not_added": Array(members.suffix(1))]
+        case "chat_state":
+            var out: [String: Any] = ["chat": params["chat"] ?? ""]
+            if let until = (params["mute_until"] as? NSNumber)?.doubleValue { out["muted"] = until != 0 }
+            for key in ["archived", "pinned"] { if let value = params[key] as? Bool { out[key] = value } }
+            return out
+        case "delete_chat": return ["chat": params["chat"] ?? "", "deleted": true]
         case "group_invite": return ["group": params["group"] ?? "", "link": "https://chat.whatsapp.com/" + (params["reset"] as? Bool == true ? "NEWCODE" : "OLDCODE")]
         case "group_members":
             let members = params["members"] as? [String] ?? []
@@ -73,7 +79,7 @@ final class FakeMessenger: Messenger, @unchecked Sendable {
     @Test func toolNamesAreUniqueAndDescribed() {
         let names = toolbox.definitions.map(\.tool.name)
         #expect(Set(names).count == names.count)
-        #expect(names.count == 27)
+        #expect(names.count == 29)
         for definition in toolbox.definitions { #expect((definition.tool.description ?? "").count > 30) }
         let readOnly = WhatsAppToolbox(storeProvider: { [store] _ in store }, accounts: { [Account(id: "default", label: "Main")] }, messenger: messenger,
             settings: SettingsProvider(url: URL(fileURLWithPath: NSTemporaryDirectory() + "whatsapp-ro-\(UUID().uuidString).json")), activity: nil, readOnly: true)
@@ -235,6 +241,43 @@ final class FakeMessenger: Messenger, @unchecked Sendable {
         #expect(messenger.calls.count == before)
     }
 
+    @Test func chatsAreMutedPinnedArchivedAndDeleted() async throws {
+        let muted = try await call("update_chat", ["chat": .string(DemoData.lea), "mute": "8h"])
+        #expect(muted["muted"] as? Bool == true)
+        var sent = try #require(messenger.calls.last)
+        #expect(sent.method == "chat_state")
+        let until = try #require((sent.params["mute_until"] as? NSNumber)?.doubleValue)
+        #expect(abs(until - Date().addingTimeInterval(8 * 3600).timeIntervalSince1970) < 60)
+        _ = try await call("update_chat", ["chat": .string(DemoData.lea), "mute": "always"])
+        #expect((messenger.calls.last?.params["mute_until"] as? NSNumber)?.doubleValue == -1)
+        let off = try await call("update_chat", ["chat": .string(DemoData.lea), "mute": "OFF"])
+        #expect(off["muted"] as? Bool == false)
+        #expect((messenger.calls.last?.params["mute_until"] as? NSNumber)?.doubleValue == 0)
+
+        let both = try await call("update_chat", ["chat": .string(DemoData.family), "archived": true, "pinned": false])
+        #expect(both["archived"] as? Bool == true)
+        #expect(both["pinned"] as? Bool == false)
+        #expect(both["muted"] == nil)
+        sent = try #require(messenger.calls.last)
+        #expect(sent.params["archived"] as? Bool == true)
+        #expect(sent.params["mute_until"] == nil)
+
+        let before = messenger.calls.count
+        #expect(await error("update_chat", ["chat": .string(DemoData.lea)]).contains("Say what to change"))
+        #expect(await error("update_chat", ["chat": .string(DemoData.lea), "mute": "forever"]).contains("8h, 1w, always, off"))
+        #expect(await error("update_chat", ["chat": .string(DemoData.lea), "archived": true, "pinned": true]).contains("both archived and pinned"))
+        #expect(messenger.calls.count == before)
+
+        let deleted = try await call("delete_chat", ["chat": .string(DemoData.lea)])
+        #expect(deleted["deleted"] as? Bool == true)
+        sent = try #require(messenger.calls.last)
+        #expect(sent.method == "delete_chat")
+        #expect(sent.params["chat"] as? String == DemoData.lea)
+        #expect(sent.params["check"] == nil)
+        // Not on part of a name.
+        #expect(await error("delete_chat", ["chat": "Léa Fontai"]).contains("exactly"))
+    }
+
     @Test func groupChangesFollowTheSendPolicy() async throws {
         let folder = NSTemporaryDirectory() + "whatsapp-nogroups-\(UUID().uuidString)"
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
@@ -250,6 +293,7 @@ final class FakeMessenger: Messenger, @unchecked Sendable {
             ("rename_group", ["group": .string(DemoData.family), "name": "Y"]), ("leave_group", ["group": .string(DemoData.family)]),
             ("update_group_members", ["group": .string(DemoData.family), "promote": [.string(DemoData.marc)]]),
             ("group_invite_link", ["group": .string(DemoData.family), "reset": true]),
+            ("delete_chat", ["chat": .string(DemoData.lea)]),
         ] {
             let result = await strict.call(tool, arguments: arguments)
             #expect(result.isError == true)

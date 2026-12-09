@@ -237,6 +237,8 @@ public actor LinkDaemon {
         case "rename_group": return try await renameGroup(params)
         case "leave_group": return try await leaveGroup(params)
         case "group_invite": return try await groupInvite(params)
+        case "chat_state": return try await chatState(params)
+        case "delete_chat": return try await deleteChat(params)
         case "refresh_groups":
             try requireConnection()
             await refreshGroups()
@@ -588,6 +590,64 @@ public actor LinkDaemon {
         let own = self.own
         try? chats.write { try $0.removeGroupMember(group: group.description, member: own) }
         return ["group": group.description, "left": true]
+    }
+
+    /// The newest message of a chat, which the phone checks an archive or a deletion against.
+    private func lastMessage(_ address: String) throws -> (last: LastMessage?, date: Date?) {
+        var query = MessageQuery()
+        query.chat = address
+        query.limit = 1
+        guard let message = try chats.messages(query).first else { return (nil, nil) }
+        return (LastMessage(id: message.id, isFromMe: message.isFromMe, sender: message.isFromMe ? nil : JID(message.sender), date: message.date), message.date)
+    }
+
+    /// Mute, pin, archive: written to the phone's state, so the phone and the other devices show it too.
+    private func chatState(_ params: [String: Any]) async throws -> [String: Any] {
+        try requireConnection()
+        let chat = try chat(params)
+        let address = chat.isGroup ? chat.description : ingest.canonical(chat)
+        var done: [String: Any] = ["chat": address]
+        if let seconds = (params["mute_until"] as? NSNumber)?.doubleValue {
+            // 0: not muted; below 0: until turned back on.
+            let until: Date? = seconds == 0 ? nil : (seconds < 0 ? .distantFuture : Date(timeIntervalSince1970: seconds))
+            try await client.setChatState(chat, .mute(until: until))
+            let stored = until.map { $0 == .distantFuture ? Date(timeIntervalSince1970: 4_102_444_800) : $0 }
+            try? chats.write { try $0.setChatFlags(address, mutedUntil: .some(stored)) }
+            done["muted"] = until != nil
+        }
+        if let archived = params["archived"] as? Bool {
+            try await client.setChatState(chat, .archive(archived, last: try lastMessage(address).last))
+            try? chats.write { try $0.setChatFlags(address, archived: archived, pinned: archived ? false : nil) }
+            done["archived"] = archived
+        }
+        if let pinned = params["pinned"] as? Bool {
+            try await client.setChatState(chat, .pin(pinned))
+            try? chats.write { try $0.setChatFlags(address, pinned: pinned) }
+            done["pinned"] = pinned
+        }
+        return done
+    }
+
+    /// Deletes a chat on the phone, the other devices and here.
+    private func deleteChat(_ params: [String: Any]) async throws -> [String: Any] {
+        try requireConnection()
+        let chat = try chat(params)
+        let address = chat.isGroup ? chat.description : ingest.canonical(chat)
+        if chat.isGroup, try chats.groups(with: own).contains(address) {
+            throw RequestError("This number is still in that group: leave it first. WhatsApp only deletes a group's chat after that.")
+        }
+        // Asked before the user is: what would be refused is said first.
+        if params["check"] as? Bool == true { return ["chat": address] }
+        let newest = try lastMessage(address)
+        try await client.setChatState(chat, .delete(last: newest.last))
+        let ingest = self.ingest
+        let through = newest.date ?? Date()
+        do {
+            var files: [String] = []
+            try chats.write { files = try ingest.delete($0, chat: address, through: through, stillIn: false) }
+            Ingest.removeDownloads(files)
+        } catch { log("deleting a chat here failed: \(error)") }
+        return ["chat": address, "deleted": true]
     }
 
     private func groupInvite(_ params: [String: Any]) async throws -> [String: Any] {

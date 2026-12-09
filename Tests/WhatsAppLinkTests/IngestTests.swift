@@ -117,6 +117,54 @@ import WhatsAppStore
         #expect(try session.appStateKeyAsked(id: Data([7])) == nil)
     }
 
+    @Test func aChatDeletedOnThePhoneGoesHereToo() throws {
+        try message(anna, "A1", at: start)
+        try message(anna, "A2", at: start.addingTimeInterval(100))
+        try chats.write { try $0.applyReaction(chat: self.anna, messageID: "A1", sender: self.anna, emoji: "👍", date: self.start) }
+        // A deletion that does not know about the second message leaves it, and the chat.
+        try ingest.synced([.deleted(chat: try jid(anna), through: start.addingTimeInterval(50))])
+        #expect(try chats.message(chat: anna, id: "A1") == nil)
+        #expect(try chats.message(chat: anna, id: "A2") != nil)
+        #expect(try chats.chat(anna) != nil)
+        try ingest.synced([.deleted(chat: try jid(anna), through: start.addingTimeInterval(100))])
+        #expect(try chats.chat(anna) == nil)
+        #expect(try chats.counts().messages == 0)
+
+        // A group this number is still in keeps its row; one it left goes with what was known of it.
+        let me = "33699999999@s.whatsapp.net"
+        let gone = "120363000000000002@g.us"
+        try chats.write {
+            try $0.saveGroup(self.family, subject: "Famille", topic: nil, owner: nil, created: nil, isAnnouncement: false, members: [(me, true), (self.anna, false)])
+            try $0.saveGroup(gone, subject: "Ancien", topic: nil, owner: nil, created: nil, isAnnouncement: false, members: [(self.anna, true)])
+        }
+        try message(family, "G1", at: start)
+        try message(gone, "G2", at: start)
+        try ingest.synced([.deleted(chat: try jid(family), through: start), .deleted(chat: try jid(gone), through: start)])
+        #expect(try chats.group(family) != nil)
+        #expect(try chats.group(gone) == nil)
+        #expect(try chats.chat(gone) == nil)
+        #expect(try chats.counts().messages == 0)
+
+        // An old deletion read again does not take a chat that came back since.
+        try message(anna, "A3", at: start.addingTimeInterval(500))
+        try chats.write { try $0.deleteChat(self.anna, through: self.start.addingTimeInterval(500)) }
+        try chats.write { try $0.upsertChat(self.anna, kind: .direct, name: nil, lastMessageAt: self.start.addingTimeInterval(900)) }
+        try ingest.synced([.deleted(chat: try jid(anna), through: start.addingTimeInterval(100))])
+        #expect(try chats.chat(anna) != nil)
+    }
+
+    @Test func theNewestKeyIsKeptAcrossSaves() throws {
+        try session.saveAppStateKey(id: Data([0, 1, 0, 0, 0, 3]), key: Data([3]), date: nil)
+        try session.saveAppStateKey(id: Data([0, 9, 0, 0, 0, 2]), key: Data([2]), date: nil)
+        #expect(try session.latestAppStateKeyID() == Data([0, 1, 0, 0, 0, 3]))
+        try session.markAppStateKeyUsed(id: Data([0, 9, 0, 0, 0, 2]), at: start)
+        #expect(try session.latestAppStateKeyID() == Data([0, 9, 0, 0, 0, 2]))
+        // Saving the key again without a date does not make it look older.
+        try session.saveAppStateKey(id: Data([0, 9, 0, 0, 0, 2]), key: Data([2]), date: nil)
+        #expect(try session.latestAppStateKeyID() == Data([0, 9, 0, 0, 0, 2]))
+        #expect(try session.appStateKey(id: Data([0, 9, 0, 0, 0, 2])) == Data([2]))
+    }
+
     @Test func aRemovedSenderKeyIsGone() throws {
         try session.saveSenderKey(group: family, sender: "33699999999.0", record: Data([1, 2]))
         try session.saveSenderKey(group: family, sender: "33600000001.0", record: Data([3]))

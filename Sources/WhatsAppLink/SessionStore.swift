@@ -30,6 +30,8 @@ public final class SessionStore: WAStore, @unchecked Sendable {
             CREATE TABLE IF NOT EXISTS app_state_key_requests(id BLOB PRIMARY KEY, ts INTEGER NOT NULL) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS privacy_tokens(user TEXT PRIMARY KEY, token BLOB NOT NULL, ts INTEGER NOT NULL) WITHOUT ROWID;
             """)
+        // Added later: when a key was made or last seen in use (0: not known).
+        try? db.execute("ALTER TABLE app_state_keys ADD COLUMN ts INTEGER NOT NULL DEFAULT 0")
         for suffix in ["", "-wal", "-shm"] { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path + suffix) }
     }
 
@@ -151,8 +153,21 @@ public final class SessionStore: WAStore, @unchecked Sendable {
         try locked { try db.first("SELECT lid FROM lid_map WHERE phone = ?", [.text(phone.description)], { JID($0.string(0)) }) ?? nil }
     }
 
-    public func saveAppStateKey(id: Data, key: Data) throws {
-        try locked { try db.run("INSERT OR REPLACE INTO app_state_keys(id, key) VALUES (?, ?)", [.blob(id), .blob(key)]) }
+    public func saveAppStateKey(id: Data, key: Data, date: Date?) throws {
+        try locked {
+            try db.run(
+                "INSERT INTO app_state_keys(id, key, ts) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET key = ?2, ts = MAX(ts, ?3)",
+                [.blob(id), .blob(key), .int(Int64(date?.timeIntervalSince1970 ?? 0))])
+        }
+    }
+
+    public func markAppStateKeyUsed(id: Data, at date: Date) throws {
+        try locked { try db.run("UPDATE app_state_keys SET ts = MAX(ts, ?) WHERE id = ?", [.int(Int64(date.timeIntervalSince1970)), .blob(id)]) }
+    }
+
+    /// The newest key: by date, then by the counter a key id ends with.
+    public func latestAppStateKeyID() throws -> Data? {
+        try locked { try db.first("SELECT id FROM app_state_keys ORDER BY ts DESC, substr(id, -4) DESC LIMIT 1", [], { $0.data(0) }) ?? nil }
     }
 
     public func appStateKey(id: Data) throws -> Data? {

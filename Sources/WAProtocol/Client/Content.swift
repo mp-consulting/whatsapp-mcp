@@ -245,6 +245,21 @@ public struct MessageContent: Sendable {
         return nil
     }
 
+    /// True for what changes an older message (a reaction, an edit, a deletion, a poll vote): every `<enc>` of its
+    /// stanza needs `decrypt-fail="hide"`, or WhatsApp acknowledges the message and delivers it to nobody.
+    static func hidesDecryptFailure(_ wrapped: ProtoMessage) -> Bool {
+        editAttribute(wrapped) != nil || stanzaType(wrapped) == "reaction" || unwrap(wrapped).message.has(50)
+    }
+
+    /// The attributes of an `<enc>`.
+    static func encAttributes(type: String, for wrapped: ProtoMessage, count: Int? = nil) -> [String: Node.Attr] {
+        var enc: [String: Node.Attr] = ["v": "2", "type": .string(type)]
+        if let count { enc["count"] = .int(count) }
+        if let mediaType = mediaType(wrapped) { enc["mediatype"] = .string(mediaType) }
+        if hidesDecryptFailure(wrapped) { enc["decrypt-fail"] = "hide" }
+        return enc
+    }
+
     /// The `edit` attribute: an edit, or a deletion for everyone.
     static func editAttribute(_ wrapped: ProtoMessage) -> String? {
         let message = unwrap(wrapped).message

@@ -325,6 +325,8 @@ extension WAClient {
             if let from {
                 groupCache[from.nonAD] = nil
                 senderKeyRecipients[from.nonAD] = nil
+                // Someone left or was taken out: they hold the key this account's messages there were sent with.
+                if node.child("remove") != nil || node.child("leave") != nil { forgetOwnSenderKey(from.nonAD) }
             }
             emit(.contactsChanged)
         case "privacy_token":

@@ -2,7 +2,7 @@ import Foundation
 import MCP
 import WhatsAppStore
 
-// Group management: create, add and remove members, rename, leave. Each one is seen by other people, so each goes
+// Group management: create, add and remove members, admins, rename, leave, the invitation link. Each one is seen by other people, so each goes
 // through the send policy like a message.
 
 extension WhatsAppToolbox {
@@ -23,12 +23,14 @@ extension WhatsAppToolbox {
                 kind: .change, run: { [self] in try await createGroup($0) }),
             ToolDefinition(
                 tool: Self.tool(
-                    "update_group_members", "Add or remove group members",
-                    "Adds people to a group or removes them from it; the user must be an admin of the group. The whole group sees it. The result says, per person, whether WhatsApp did it. May wait for the user's OK.",
+                    "update_group_members", "Add, remove or promote group members",
+                    "Adds people to a group, removes them from it, or makes members admins (or plain members again); the user must be an admin of the group. The whole group sees it. The result says, per person, whether WhatsApp did it. May wait for the user's OK.",
                     Schema.object(
                         [
                             "group": Self.groupArgument, "add": Schema.strings(Self.peopleDescription),
                             "remove": Schema.strings("Members to remove, given the same way."),
+                            "promote": Schema.strings("Members to make admins, given the same way."),
+                            "demote": Schema.strings("Admins to make plain members again, given the same way."),
                         ], required: ["group"]), kind: .change, destructive: true, openWorld: true),
                 kind: .change, run: { [self] in try await updateGroupMembers($0) }),
             ToolDefinition(
@@ -44,6 +46,14 @@ extension WhatsAppToolbox {
                     "Takes the user out of a group. The group sees it, and only an admin can add the user back. The chat's history stays here. May wait for the user's OK.",
                     Schema.object(["group": Self.groupArgument], required: ["group"]), kind: .change, destructive: true, openWorld: true),
                 kind: .change, run: { [self] in try await leaveGroup($0) }),
+            ToolDefinition(
+                tool: Self.tool(
+                    "group_invite_link", "Get a group's invitation link",
+                    "Asks WhatsApp for the link people can join a group with; the user must be an admin of the group. Anyone who has the link can join, so share it only where the user says. For someone who only accepts invitations (`not_added`, or \"only accepts invitations\"), send them this link. `reset` replaces the link: the old one stops working, which may wait for the user's OK.",
+                    Schema.object(
+                        ["group": Self.groupArgument, "reset": Schema.boolean("Make a new link and cancel the old one.")], required: ["group"]),
+                    kind: .change, openWorld: true),
+                kind: .change, run: { [self] in try await groupInviteLink($0) }),
         ]
     }
 
@@ -134,38 +144,60 @@ extension WhatsAppToolbox {
 
     private func updateGroupMembers(_ arguments: Arguments) async throws -> ToolReply {
         let group = try resolveGroup(arguments)
-        let add = try resolvePeople(arguments, "add")
-        let remove = try resolvePeople(arguments, "remove")
-        guard !add.isEmpty || !remove.isEmpty else { throw ToolError("Give people to add, to remove, or both.") }
-        if let both = add.first(where: remove.contains) { throw ToolError("\(person(both)) is in both add and remove.") }
-        var lines: [String] = []
-        if !add.isEmpty { lines.append("Add: " + add.map(person).joined(separator: ", ")) }
-        if !remove.isEmpty { lines.append("Remove: " + remove.map(person).joined(separator: ", ")) }
-        try await authorizeGroupChange(tool: "update_group_members", title: "Change who is in \(chatName(group))", to: [chatName(group)], text: lines.joined(separator: "\n"),
+        // In this order: someone added can be made admin in the same call, and nobody is promoted just to be removed.
+        let steps: [(change: String, done: String, label: String, people: [String])] = [
+            ("add", "added", "Add", try resolvePeople(arguments, "add")), ("promote", "promoted", "Make admin", try resolvePeople(arguments, "promote")),
+            ("demote", "demoted", "No longer admin", try resolvePeople(arguments, "demote")), ("remove", "removed", "Remove", try resolvePeople(arguments, "remove")),
+        ].filter { !$0.people.isEmpty }
+        guard !steps.isEmpty else { throw ToolError("Give people to add, to remove, to promote or to demote.") }
+        func clash(_ first: String, _ second: String) throws {
+            let one = steps.first { $0.change == first }?.people ?? []
+            let other = steps.first { $0.change == second }?.people ?? []
+            if let both = one.first(where: other.contains) { throw ToolError("\(person(both)) is in both \(first) and \(second).") }
+        }
+        try clash("add", "remove")
+        try clash("promote", "demote")
+        try clash("promote", "remove")
+        let total = Set(steps.flatMap(\.people)).count
+        guard total <= Self.groupMemberLimit else { throw ToolError("At most \(Self.groupMemberLimit) people at a time (given: \(total)).") }
+        let lines = steps.map { "\($0.label): " + $0.people.map(person).joined(separator: ", ") }
+        let adminsOnly = steps.allSatisfy { $0.change == "promote" || $0.change == "demote" }
+        try await authorizeGroupChange(tool: "update_group_members", title: adminsOnly ? "Change the admins of \(chatName(group))" : "Change who is in \(chatName(group))", to: [chatName(group)], text: lines.joined(separator: "\n"),
             what: "Changing a group's members")
         var pairs: [(String, JSON?)] = [("group", .string(group))]
         var failed: [JSON] = []
         var count = 0
-        if !add.isEmpty {
-            let outcome = memberResults(try await daemon("group_members", ["group": group, "change": "add", "members": add]))
-            pairs.append(("added", outcome.done.isEmpty ? nil : .array(outcome.done.map { .string($0) })))
-            failed += outcome.failed
-            count += outcome.done.count
-        }
-        if !remove.isEmpty {
+        for (index, step) in steps.enumerated() {
             do {
-                let outcome = memberResults(try await daemon("group_members", ["group": group, "change": "remove", "members": remove]))
-                pairs.append(("removed", outcome.done.isEmpty ? nil : .array(outcome.done.map { .string($0) })))
+                let outcome = memberResults(try await daemon("group_members", ["group": group, "change": step.change, "members": step.people]))
+                pairs.append((step.done, outcome.done.isEmpty ? nil : .array(outcome.done.map { .string($0) })))
                 failed += outcome.failed
                 count += outcome.done.count
-            } catch where !add.isEmpty {
-                // The adding is done and seen by the group: say so, with what went wrong after it.
-                let why = "not removed: \(String(describing: error))"
-                failed += remove.map { .obj([("who", .string(person($0))), ("why", .string(why))]) }
+            } catch where index > 0 {
+                // What came before is done and seen by the group: say so, with what went wrong after it.
+                let why = "not \(step.done): \(String(describing: error))"
+                failed += step.people.map { .obj([("who", .string(person($0))), ("why", .string(why))]) }
             }
         }
         pairs.append(("failed", failed.isEmpty ? nil : .array(failed)))
         return ToolReply(json: .obj(pairs), summary: "changed \(count) member\(count == 1 ? "" : "s") of \(chatName(group))")
+    }
+
+    private func groupInviteLink(_ arguments: Arguments) async throws -> ToolReply {
+        let group = try resolveGroup(arguments)
+        let reset = try arguments.bool("reset") ?? false
+        if reset {
+            try await authorizeGroupChange(tool: "group_invite_link", title: "Replace the invitation link of \(chatName(group))", to: [chatName(group)],
+                text: "The link shared so far stops working. People who have it can no longer join with it.", what: "Replacing a group's invitation link")
+        } else {
+            // Asking WhatsApp is not a read; nobody else sees it, so it does not wait for an OK.
+            try requireChanges()
+        }
+        let result = try await daemon("group_invite", ["group": group, "reset": reset])
+        guard let link = result["link"] as? String else { throw ToolError("WhatsApp gave no invitation link.") }
+        return ToolReply(
+            json: .obj([("group", .string(group)), ("name", .string(chatName(group))), ("link", .string(link)), ("reset", reset ? .bool(true) : nil)]),
+            summary: reset ? "replaced the invitation link of \(chatName(group))" : "read the invitation link of \(chatName(group))")
     }
 
     private func renameGroup(_ arguments: Arguments) async throws -> ToolReply {

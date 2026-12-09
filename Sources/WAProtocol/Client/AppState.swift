@@ -295,14 +295,21 @@ extension WAClient {
     }
 
     /// Forgets how far the collections were read, so the next pass starts from the snapshots (what was read could not be kept).
-    public func forgetAppState() {
-        appStateGeneration += 1
-        for name in Self.syncedCollections { try? store.resetAppState(collection: name) }
+    /// It is read again right away, unless that was already tried in the last ten minutes (storing may keep failing).
+    public func forgetAppState(_ collection: String? = nil, now: Date = Date()) {
+        var again: [String] = []
+        for name in Self.syncedCollections where collection == nil || collection == name {
+            appStateGenerations[name, default: 0] += 1
+            try? store.resetAppState(collection: name)
+            if appStateForgotten[name].map({ now.timeIntervalSince($0) > 600 }) ?? true { again.append(name) }
+            appStateForgotten[name] = now
+        }
+        if !again.isEmpty { Task { await self.syncAppState(again) } }
     }
 
     private func syncOnce(_ name: String) async {
         do {
-            let generation = appStateGeneration
+            let generation = appStateGenerations[name, default: 0]
             var state = try store.appState(collection: name) ?? AppStateHash()
             var wantsSnapshot = state.version == 0
             var startedOver = false
@@ -346,12 +353,12 @@ extension WAClient {
                         continue rounds
                     }
                     let read = AppStatePatchList.changes(in: patch.mutations, keys: keys)
-                    guard generation == appStateGeneration else {
+                    guard generation == appStateGenerations[name, default: 0] else {
                         // What an earlier patch said could not be kept: this pass is void, the next reads from the start.
                         appStateAgain.insert(name)
                         return
                     }
-                    if !read.changes.isEmpty { emit(.synced(read.changes)) }
+                    if !read.changes.isEmpty { emit(.synced(read.changes, collection: name)) }
                     total += read.changes.count
                     if read.unreadable > 0 { log("\(name): \(read.unreadable) entries could not be read") }
                     try store.saveAppState(collection: name, state: state, filed: filed, replacing: patch.isSnapshot)

@@ -30,6 +30,7 @@ final class FakeMessenger: Messenger, @unchecked Sendable {
         case "create_group":
             let members = params["members"] as? [String] ?? []
             return ["group": "120363020000000099@g.us", "name": params["name"] ?? "", "members": Array(members.dropLast()), "not_added": Array(members.suffix(1))]
+        case "group_invite": return ["group": params["group"] ?? "", "link": "https://chat.whatsapp.com/" + (params["reset"] as? Bool == true ? "NEWCODE" : "OLDCODE")]
         case "group_members":
             let members = params["members"] as? [String] ?? []
             return ["results": members.enumerated().map { $0.offset == 0 ? ["jid": $0.element] : ["jid": $0.element, "error": 403] }]
@@ -72,7 +73,7 @@ final class FakeMessenger: Messenger, @unchecked Sendable {
     @Test func toolNamesAreUniqueAndDescribed() {
         let names = toolbox.definitions.map(\.tool.name)
         #expect(Set(names).count == names.count)
-        #expect(names.count == 26)
+        #expect(names.count == 27)
         for definition in toolbox.definitions { #expect((definition.tool.description ?? "").count > 30) }
         let readOnly = WhatsAppToolbox(storeProvider: { [store] _ in store }, accounts: { [Account(id: "default", label: "Main")] }, messenger: messenger,
             settings: SettingsProvider(url: URL(fileURLWithPath: NSTemporaryDirectory() + "whatsapp-ro-\(UUID().uuidString).json")), activity: nil, readOnly: true)
@@ -194,6 +195,24 @@ final class FakeMessenger: Messenger, @unchecked Sendable {
         #expect(await error("update_group_members", ["group": .string(DemoData.family), "remove": [.string(DemoData.marc)]]).contains("too many"))
         messenger.failingChange = nil
 
+        // Admins: after adding, before removing.
+        let admins = try await call("update_group_members", ["group": .string(DemoData.family), "add": [.string(DemoData.ines)], "promote": [.string(DemoData.ines)], "demote": [.string(DemoData.marc)]])
+        #expect((admins["promoted"] as? [String])?.count == 1)
+        #expect((admins["demoted"] as? [String])?.count == 1)
+        #expect(messenger.calls.suffix(3).map { $0.params["change"] as? String } == ["add", "promote", "demote"])
+        #expect(await error("update_group_members", ["group": .string(DemoData.family), "promote": [.string(DemoData.marc)], "demote": [.string(DemoData.marc)]]).contains("both promote and demote"))
+        #expect(await error("update_group_members", ["group": .string(DemoData.family), "promote": [.string(DemoData.marc)], "remove": [.string(DemoData.marc)]]).contains("both promote and remove"))
+
+        // The invitation link: read without an OK, replaced only with the send policy.
+        let link = try await call("group_invite_link", ["group": .string(DemoData.family)])
+        #expect(link["link"] as? String == "https://chat.whatsapp.com/OLDCODE")
+        #expect(link["reset"] == nil)
+        #expect(messenger.calls.last?.method == "group_invite")
+        let fresh = try await call("group_invite_link", ["group": .string(DemoData.family), "reset": true])
+        #expect(fresh["link"] as? String == "https://chat.whatsapp.com/NEWCODE")
+        #expect(fresh["reset"] as? Bool == true)
+        #expect(await error("group_invite_link", ["group": .string(DemoData.lea)]).contains("not a group"))
+
         let renamed = try await call("rename_group", ["group": .string(DemoData.trip), "name": "Lisbonne 2027"])
         #expect(renamed["renamed"] as? Bool == true)
         sent = try #require(messenger.calls.last)
@@ -229,6 +248,8 @@ final class FakeMessenger: Messenger, @unchecked Sendable {
             ("create_group", ["name": "X", "members": [.string(DemoData.lea)]] as [String: Value]),
             ("update_group_members", ["group": .string(DemoData.family), "remove": [.string(DemoData.marc)]]),
             ("rename_group", ["group": .string(DemoData.family), "name": "Y"]), ("leave_group", ["group": .string(DemoData.family)]),
+            ("update_group_members", ["group": .string(DemoData.family), "promote": [.string(DemoData.marc)]]),
+            ("group_invite_link", ["group": .string(DemoData.family), "reset": true]),
         ] {
             let result = await strict.call(tool, arguments: arguments)
             #expect(result.isError == true)

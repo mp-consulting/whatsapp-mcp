@@ -32,7 +32,7 @@ public enum WAEvent: Sendable {
     case offlineSyncCompleted
     case contactsChanged
     /// What the phone changed besides messages: contact names, mute, pin, archive, read marks.
-    case synced([SyncedChange])
+    case synced([SyncedChange], collection: String)
 }
 
 /// A linked-device connection to WhatsApp.
@@ -72,7 +72,9 @@ public actor WAClient {
     /// When each missing key was last asked for since this start (the first time is kept in the store).
     var appStateKeyRequests: [Data: Date] = [:]
     /// Goes up when what was read is forgotten: a pass that is running must not file its progress over that.
-    var appStateGeneration = 0
+    var appStateGenerations: [String: Int] = [:]
+    /// When each collection was last forgotten: reading it again at once is tried only now and then.
+    var appStateForgotten: [String: Date] = [:]
     /// Groups the last `joinedGroups` answer held but this code could not read.
     public internal(set) var unreadableJoinedGroups = 0
 

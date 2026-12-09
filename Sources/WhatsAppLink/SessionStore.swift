@@ -114,6 +114,10 @@ public final class SessionStore: WAStore, @unchecked Sendable {
         try locked { Int(try db.scalarInt("SELECT COUNT(*) FROM pre_keys WHERE uploaded = 1") ?? 0) }
     }
 
+    public func removeSenderKey(group: String, sender: String) throws {
+        try locked { try db.run("DELETE FROM sender_keys WHERE group_id = ? AND sender = ?", [.text(group), .text(sender)]) }
+    }
+
     public func senderKey(group: String, sender: String) throws -> Data? {
         try locked {
             try db.first("SELECT record FROM sender_keys WHERE group_id = ? AND sender = ?", [.text(group), .text(sender)], { $0.data(0) }) ?? nil

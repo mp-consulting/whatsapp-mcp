@@ -27,9 +27,6 @@ extension WAClient {
         let parsed = try ProtoMessage(message)
         var attrs: [String: Node.Attr] = ["id": .string(id), "type": .string(MessageContent.stanzaType(parsed))]
         if let edit = MessageContent.editAttribute(parsed) { attrs["edit"] = .string(edit) }
-        let mediaType = MessageContent.mediaType(parsed)
-        // A reaction, an edit or a deletion that cannot be decrypted must not show as a "waiting for this message" bubble.
-        let hideFailure = attrs["edit"] != nil || attrs["type"] == "reaction" || MessageContent.unwrap(parsed).message.has(50)
         var content: [Node] = []
         var allDevices: [JID] = []
         var includeIdentity = false
@@ -52,13 +49,10 @@ extension WAClient {
                     $0.bytes(2, distribution)
                 }
             }.data
-            let (nodes, usedPreKey) = try await encrypt(for: recipients, hideFailure: hideFailure) { _ in keyMessage }
+            let (nodes, usedPreKey) = try await encrypt(for: recipients, as: parsed, keysOnly: true) { _ in keyMessage }
             includeIdentity = usedPreKey
             if !nodes.isEmpty { content.append(Node("participants", [:], nodes)) }
-            var enc: [String: Node.Attr] = ["v": "2", "type": "skmsg"]
-            if let mediaType { enc["mediatype"] = .string(mediaType) }
-            if hideFailure { enc["decrypt-fail"] = "hide" }
-            content.append(Node("enc", enc, encrypted))
+            content.append(Node("enc", MessageContent.encAttributes(type: "skmsg", for: parsed), encrypted))
             senderKeyRecipients[target] = known.union(recipients)
             attrs["to"] = .jid(target)
             attrs["addressing_mode"] = byLID ? "lid" : "pn"
@@ -77,7 +71,7 @@ extension WAClient {
                     $0.bytes(2, message)
                 }
             }.data
-            let (nodes, usedPreKey) = try await encrypt(for: allDevices.filter { !isThisDevice($0) }, mediaType: mediaType, hideFailure: hideFailure) { device in
+            let (nodes, usedPreKey) = try await encrypt(for: allDevices.filter { !isThisDevice($0) }, as: parsed) { device in
                 device.user == own.user && to != own ? forOwnDevices : message
             }
             guard !nodes.isEmpty else { throw WAError("\(target.user) has no device to send to. Is the number on WhatsApp?") }
@@ -113,8 +107,10 @@ extension WAClient {
     }
 
     /// One `<to>` per device, starting sessions where there are none. `plaintext` is asked for each device.
+    /// `content` is the message the stanza carries: it decides the attributes. `keysOnly`: the parts hold sender keys,
+    /// so they take the marking of the message but not its media type.
     func encrypt(
-        for devices: [JID], mediaType: String? = nil, hideFailure: Bool = false, plaintext: (JID) -> Data
+        for devices: [JID], as content: ProtoMessage? = nil, keysOnly: Bool = false, plaintext: (JID) -> Data
     ) async throws -> (nodes: [Node], usedPreKey: Bool) {
         let cipher = SessionCipher(store: store, device: device)
         let missing = try devices.filter { try !cipher.hasSession(signalAddress($0)) }
@@ -131,9 +127,8 @@ extension WAClient {
             guard try cipher.hasSession(address) else { continue }
             let encrypted = try cipher.encrypt(Self.pad(plaintext(jid)), to: address)
             if encrypted.type == "pkmsg" { usedPreKey = true }
-            var enc: [String: Node.Attr] = ["v": "2", "type": .string(encrypted.type)]
-            if let mediaType { enc["mediatype"] = .string(mediaType) }
-            if hideFailure { enc["decrypt-fail"] = "hide" }
+            var enc = content.map { MessageContent.encAttributes(type: encrypted.type, for: $0) } ?? ["v": "2", "type": .string(encrypted.type)]
+            if keysOnly { enc["mediatype"] = nil }
             nodes.append(Node("to", ["jid": .jid(jid)], [Node("enc", enc, encrypted.data)]))
         }
         return (nodes, usedPreKey)
@@ -196,10 +191,7 @@ extension WAClient {
         attrs["recipient"] = node.attrs["recipient"]
         if !isGroup { attrs["device_fanout"] = "false" }
         if let edit = MessageContent.editAttribute(parsed) { attrs["edit"] = .string(edit) }
-        var enc: [String: Node.Attr] = ["v": "2", "type": .string(encrypted.type), "count": .int(count)]
-        if let mediaType = MessageContent.mediaType(parsed) { enc["mediatype"] = .string(mediaType) }
-        if attrs["edit"] != nil || attrs["type"] == "reaction" || MessageContent.unwrap(parsed).message.has(50) { enc["decrypt-fail"] = "hide" }
-        var content = [Node("enc", enc, encrypted.data)]
+        var content = [Node("enc", MessageContent.encAttributes(type: encrypted.type, for: parsed, count: count), encrypted.data)]
         if encrypted.type == "pkmsg", let account = device.account { content.append(Node("device-identity", [:], account)) }
         try await send(Node("message", attrs, content))
     }

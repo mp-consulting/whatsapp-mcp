@@ -117,14 +117,14 @@ public actor LinkDaemon {
         case .offlineSyncCompleted: break
         case .contactsChanged:
             Task { await self.refreshGroups() }
-        case .synced(let changes):
+        case .synced(let changes, let collection):
             do {
                 try ingest.synced(changes)
                 log("phone state: \(changes.count) changes stored")
             } catch {
                 log("storing phone state failed: \(error)")
-                // The client has already moved past these: have it read the collections from the start next time.
-                Task { await self.client.forgetAppState() }
+                // The client has already moved past these: have it read that collection from the start next time.
+                Task { await self.client.forgetAppState(collection) }
             }
         }
     }
@@ -236,6 +236,7 @@ public actor LinkDaemon {
         case "group_members": return try await groupMembers(params)
         case "rename_group": return try await renameGroup(params)
         case "leave_group": return try await leaveGroup(params)
+        case "group_invite": return try await groupInvite(params)
         case "refresh_groups":
             try requireConnection()
             await refreshGroups()
@@ -474,8 +475,10 @@ public actor LinkDaemon {
         return ["path": destination.path, "size": file.count]
     }
 
-    private func people(_ params: [String: Any], _ key: String) throws -> [JID] {
-        try (params[key] as? [String] ?? []).map { text in
+    private func people(_ params: [String: Any], _ key: String) throws -> [JID] { try Self.people(params[key]) }
+
+    static func people(_ raw: Any?) throws -> [JID] {
+        try (raw as? [String] ?? []).map { text in
             guard let jid = JID(text), jid.isUser else { throw RequestError("\(text) is not a person's address") }
             return jid.nonAD
         }
@@ -501,15 +504,34 @@ public actor LinkDaemon {
 
     /// WhatsApp answers a refused group change with a bare code: say what it means.
     private func groupCall<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
-        do { return try await body() } catch let error as IQError {
-            switch error.code {
-            case 401, 403: throw RequestError("WhatsApp refused: only an admin of the group can do that.")
-            case 404: throw RequestError("WhatsApp does not know that group (it may be gone, or this number is not in it).")
-            case 406: throw RequestError("WhatsApp did not accept that name or those people.")
-            case 429: throw RequestError("WhatsApp says too many group changes were made lately. Wait before trying again.")
-            default: throw RequestError(error.description)
+        do { return try await body() } catch let error as IQError { throw RequestError(Self.groupRefusal(error)) }
+    }
+
+    static func groupRefusal(_ error: IQError) -> String {
+        switch error.code {
+        case 401, 403: "WhatsApp refused: only an admin of the group can do that."
+        case 404: "WhatsApp does not know that group (it may be gone, or this number is not in it)."
+        case 406: "WhatsApp did not accept that name or those people."
+        case 429: "WhatsApp says too many group changes were made lately. Wait before trying again."
+        default: error.description
+        }
+    }
+
+    /// The people asked for who are not among the group's participants. WhatsApp may name a participant by hidden id
+    /// only, so each side is also matched through the other address of the same person.
+    static func notAdded(_ members: [JID], to participants: [GroupInfo.Participant], canonical: (JID) -> String, lid: (JID) -> JID?, phone: (JID) -> JID?) -> [String] {
+        var present = Set<String>()
+        for participant in participants {
+            for jid in [participant.jid, participant.phone, participant.lid].compactMap({ $0?.nonAD }) {
+                present.insert(jid.description)
+                present.insert(canonical(jid))
+                if let other = jid.isLID ? phone(jid) : lid(jid) { present.insert(other.nonAD.description) }
             }
         }
+        return members.filter { member in
+            let known = [member.nonAD, lid(member.nonAD)?.nonAD, phone(member.nonAD)?.nonAD].compactMap { $0 }
+            return !known.contains { present.contains($0.description) || present.contains(canonical($0)) }
+        }.map(canonical)
     }
 
     private func createGroup(_ params: [String: Any]) async throws -> [String: Any] {
@@ -527,14 +549,11 @@ public actor LinkDaemon {
             log("storing a new group failed: \(error)")
         }
         let joined = Set(info.participants.map { ingest.canonical($0.phone ?? $0.jid) })
-        // WhatsApp may name a member by hidden id only: match those through the stored mapping too.
-        let hidden = Set(info.participants.map(\.jid.nonAD))
-        let missing = members.filter { member in
-            if joined.contains(ingest.canonical(member)) || hidden.contains(member.nonAD) { return false }
-            if let lid = (try? session.lid(forPhone: member.nonAD)) ?? nil, hidden.contains(lid.nonAD) { return false }
-            if let phone = (try? session.phone(forLID: member.nonAD)) ?? nil, joined.contains(ingest.canonical(phone)) { return false }
-            return true
-        }.map { ingest.canonical($0) }
+        let session = self.session
+        let ingest = self.ingest
+        let missing = Self.notAdded(
+            members, to: info.participants, canonical: { ingest.canonical($0) }, lid: { (try? session.lid(forPhone: $0)) ?? nil },
+            phone: { (try? session.phone(forLID: $0)) ?? nil })
         return ["group": info.jid.description, "name": info.name, "members": Array(joined).sorted(), "not_added": missing]
     }
 
@@ -569,6 +588,14 @@ public actor LinkDaemon {
         let own = self.own
         try? chats.write { try $0.removeGroupMember(group: group.description, member: own) }
         return ["group": group.description, "left": true]
+    }
+
+    private func groupInvite(_ params: [String: Any]) async throws -> [String: Any] {
+        try requireConnection()
+        let group = try group(params)
+        let reset = params["reset"] as? Bool ?? false
+        let link = try await groupCall { try await self.client.groupInviteLink(group, reset: reset) }
+        return ["group": group.description, "link": link]
     }
 
     private func checkNumbers(_ params: [String: Any]) async throws -> [String: Any] {

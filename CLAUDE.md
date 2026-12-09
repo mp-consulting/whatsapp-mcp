@@ -46,7 +46,7 @@ WHATSAPP_MCP_SUPPORT_DIR=<empty dir> whatsapp-mcp demo    # demo chats; then `ca
 - One daemon per account folder (`flock` on `daemon.lock`). It serves one JSON request per connection on `daemon.sock`:
   `{"method","params"}` → `{"ok":true,"result":{}}` or `{"ok":false,"error":""}`. Methods: `status`, `link`, `unlink`,
   `reconnect`, `send_text`, `send_file`, `send_location`, `react`, `edit`, `revoke`, `mark_read`, `download`,
-  `check_numbers`, `refresh_groups`, `create_group`, `group_members`, `rename_group`, `leave_group`, `stop` (the daemon outlives the app; `build-app.sh --install` stops the old one).
+  `check_numbers`, `refresh_groups`, `create_group`, `group_members`, `rename_group`, `leave_group`, `group_invite`, `stop` (the daemon outlives the app; `build-app.sh --install` stops the old one).
 - States: `unlinked` (idle, no connection), `pairing` (QR codes rotate: 60 s, then 20 s each, then the client stops),
   `connecting`, `connected`, `refused` (logged out from the phone, or banned).
 - MCP servers open `chats.sqlite` read-only and start the daemon when it is not running (`DaemonClient.ensureRunning`;
@@ -97,16 +97,19 @@ WHATSAPP_MCP_SUPPORT_DIR=<empty dir> whatsapp-mcp demo    # demo chats; then `ca
   fit makes the collection be read again from its snapshot. Missing keys are asked of the phone (a peer message),
   once a day each; after a day without them, what is readable is stored. Nothing is written to app state: a chat
   muted or archived here would not show on the phone, so there are no tools for that.
-- Group management (`Client/Groups.swift`, `Tools+Groups.swift`): create, add and remove members, rename, leave. Each
-  goes through the send policy, and at most 10 people per call.
-- Not implemented: writing app state, starred messages and the other collections, issuing privacy tokens, group
-  invitations and settings, calls, status, newsletters.
+- Group management (`Client/Groups.swift`, `Tools+Groups.swift`): create, add and remove members, make and
+  unmake admins, rename, leave, each through the send policy, at most 10 people per call. The invitation link is read
+  without an OK (it asks WhatsApp, so it is a change tool) and replaced only with one. When someone leaves or is
+  removed (by anyone), the group's sender key is dropped, so the next message goes out under a new one.
+- Not implemented: writing app state, starred messages and the other collections, issuing privacy tokens, joining
+  a group by its link, invitations sent to one person, group settings, calls, status, newsletters.
 - A reaction, an edit, a deletion or a poll vote needs `decrypt-fail="hide"` on every `<enc>` of its stanza (the key
   distribution parts too): without it WhatsApp acknowledges the message and delivers it to nobody.
 - **Checked on live accounts** (two numbers of the same person, 2026-12-09): pairing, history sync, app state sync,
-  text, image and location to a person, download, reactions, edit and delete, group create, group messages and
-  reactions both ways, renaming a group, removing a member, leaving. **Not yet**: adding to an existing group, voice
-  notes, documents, a missing app state key, a contact renamed on the phone while connected.
+  text, image, document, voice note and location to a person, download, reactions, edit and delete, group create,
+  group messages and reactions both ways, renaming, adding to an existing group, removing a member (and the new
+  sender key after it), making and unmaking an admin, the invitation link, leaving. **Not yet**: replacing the
+  invitation link, a missing app state key, a contact renamed on the phone while connected.
 
 ## Releases
 

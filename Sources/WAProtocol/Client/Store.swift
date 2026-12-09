@@ -24,6 +24,7 @@ public protocol WAStore: Sendable {
 
     func senderKey(group: String, sender: String) throws -> Data?
     func saveSenderKey(group: String, sender: String, record: Data) throws
+    func removeSenderKey(group: String, sender: String) throws
 
     func saveLIDMapping(lid: JID, phone: JID) throws
     func phone(forLID lid: JID) throws -> JID?
@@ -103,6 +104,7 @@ public final class MemoryWAStore: WAStore, @unchecked Sendable {
     public func uploadedPreKeyCount() throws -> Int { lock.withLock { preKeys.values.filter(\.uploaded).count } }
 
     public func senderKey(group: String, sender: String) throws -> Data? { lock.withLock { senderKeys[group + "\n" + sender] } }
+    public func removeSenderKey(group: String, sender: String) throws { lock.withLock { senderKeys[group + "\n" + sender] = nil } }
     public func saveSenderKey(group: String, sender: String, record: Data) throws {
         lock.withLock { senderKeys[group + "\n" + sender] = record }
     }

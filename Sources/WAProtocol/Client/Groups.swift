@@ -49,7 +49,21 @@ extension WAClient {
         let reply = try await groupIQ(to: group.nonAD, Node(change.rawValue, [:], jids.map { participantNode($0, adding: change == .add) }))
         groupCache[group.nonAD] = nil
         senderKeyRecipients[group.nonAD] = nil
+        // Someone who left the group holds the key its messages were sent with: the next message gets a new one.
+        if change == .remove { forgetOwnSenderKey(group.nonAD) }
         return Self.memberResults(in: reply, change: change)
+    }
+
+    func forgetOwnSenderKey(_ group: JID) {
+        for own in [device.id, device.lid].compactMap({ $0 }) { try? store.removeSenderKey(group: group.description, sender: own.signalAddress) }
+    }
+
+    /// The link people can join the group with (admins only). `reset` makes a new one: the old link stops working.
+    public func groupInviteLink(_ group: JID, reset: Bool = false) async throws -> String {
+        guard isConnected else { throw WAError("not connected to WhatsApp") }
+        let reply = try await sendIQ(namespace: "w:g2", type: reset ? "set" : "get", to: group.nonAD, content: [Node("invite")])
+        guard let code = reply.child("invite")?.string("code"), !code.isEmpty else { throw WAError("WhatsApp gave no invitation link") }
+        return "https://chat.whatsapp.com/" + code
     }
 
     static func memberResults(in reply: Node, change: GroupMemberChange) -> [GroupMemberResult] {
@@ -71,5 +85,6 @@ extension WAClient {
         _ = try await groupIQ(to: .groupServerJID, Node("leave", [:], [Node("group", ["id": .jid(group.nonAD)])]))
         groupCache[group.nonAD] = nil
         senderKeyRecipients[group.nonAD] = nil
+        forgetOwnSenderKey(group.nonAD)
     }
 }

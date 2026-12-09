@@ -40,6 +40,31 @@ import Testing
         #expect(MessageContent.editAttribute(revoke) == "7")
     }
 
+    /// Found on live accounts: without this marking WhatsApp acknowledges a reaction and delivers it to nobody.
+    @Test func whatChangesAnOlderMessageHidesItsDecryptFailure() throws {
+        let hidden = [
+            MessageBuilder.reaction("👍", chat: chat, id: "M1", fromMe: false, sender: chat), MessageBuilder.reaction("", chat: chat, id: "M1", fromMe: true, sender: nil),
+            MessageBuilder.edit(chat: chat, id: "M2", text: "fixed"), MessageBuilder.revoke(chat: chat, id: "M3"),
+            ProtoWriter { $0.message(50) { $0.string(1, "vote") } }.data,
+        ]
+        for data in hidden {
+            let message = try ProtoMessage(data)
+            #expect(MessageContent.hidesDecryptFailure(message))
+            // On every kind of part: to a person, to a group, the first message of a session, a resend.
+            for type in ["msg", "pkmsg", "skmsg"] {
+                #expect(MessageContent.encAttributes(type: type, for: message)["decrypt-fail"] == "hide")
+            }
+            #expect(MessageContent.encAttributes(type: "msg", for: message, count: 2)["decrypt-fail"] == "hide")
+        }
+        let text = try ProtoMessage(MessageBuilder.text("Bonjour"))
+        #expect(!MessageContent.hidesDecryptFailure(text))
+        let plain = MessageContent.encAttributes(type: "msg", for: text)
+        #expect(plain["decrypt-fail"] == nil)
+        #expect(plain["v"] == "2")
+        #expect(plain["type"] == "msg")
+        #expect(MessageContent.encAttributes(type: "msg", for: text, count: 3)["count"] == .int(3))
+    }
+
     @Test func mediaAndLocation() throws {
         var reference = MediaReference(kind: .document)
         reference.mimetype = "application/pdf"

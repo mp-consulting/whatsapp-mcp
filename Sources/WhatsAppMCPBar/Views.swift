@@ -1061,8 +1061,12 @@ extension ApprovalRequest {
         case (_, "delete_message"): Wording(question: "Delete this message?", yes: "Delete", no: "Don't Delete", symbol: "trash")
         case (_, "create_group"): Wording(question: "Create this group?", yes: "Create", no: "Don't Create", toLabel: "With", symbol: "person.3")
         case (_, "update_group_members"):
-            Wording(question: "Change this group's members?", yes: "Change", no: "Don't Change", toLabel: "Group", symbol: "person.2.badge.gearshape")
+            Wording(
+                question: subject.hasPrefix("Change the admins") ? "Change this group's admins?" : "Change this group's members?", yes: "Change",
+                no: "Don't Change", toLabel: "Group", symbol: "person.2.badge.gearshape")
         case (_, "rename_group"): Wording(question: "Rename this group?", yes: "Rename", no: "Don't Rename", toLabel: "Group", symbol: "pencil")
+        case (_, "group_invite_link"):
+            Wording(question: "Replace this group's link?", yes: "Replace", no: "Keep", toLabel: "Group", symbol: "link")
         case (_, "leave_group"):
             Wording(question: "Leave this group?", yes: "Leave", no: "Stay", toLabel: "Group", symbol: "rectangle.portrait.and.arrow.right")
         case (.send, _): Wording(question: "Send this message?", yes: "Send", no: "Don't Send")

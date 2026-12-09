@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `update_group_members` also makes members admins and plain members again (`promote`, `demote`).
+- New tool `group_invite_link`: the link to join a group, for people who only accept invitations; `reset` replaces it
+  (27 tools in all).
+- After someone leaves a group or is removed from it, the group's next message is encrypted with a new key.
+- When phone state cannot be stored, only that collection is read again, not all three.
+- An approval that times out says the wait can be made longer in the app's settings.
+
 ## 0.1.1 (2026-12-09)
 
 - Contact names come from the phone's address book (app state sync), and follow when a contact is added, renamed or

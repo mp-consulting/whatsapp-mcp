@@ -203,7 +203,8 @@ public final class WhatsAppToolbox: @unchecked Sendable {
         switch try await approvals.requestApproval(request, timeout: timeout) {
         case .approved: return
         case .denied: throw ToolError(declined)
-        case .pending: throw ToolError("No approval within \(Int(timeout)) s. \(nothing)")
+        case .pending:
+            throw ToolError("No approval within \(Int(timeout)) s. \(nothing) (The wait can be made longer in the app's settings.)")
         }
     }
 

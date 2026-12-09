@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import WAProtocol
+@testable import WAProtocol
 import WhatsAppStore
 
 @testable import WhatsAppLink
@@ -115,5 +115,58 @@ import WhatsAppStore
         #expect(try session.appState(collection: name) == nil)
         try session.reset()
         #expect(try session.appStateKeyAsked(id: Data([7])) == nil)
+    }
+
+    @Test func aRemovedSenderKeyIsGone() throws {
+        try session.saveSenderKey(group: family, sender: "33699999999.0", record: Data([1, 2]))
+        try session.saveSenderKey(group: family, sender: "33600000001.0", record: Data([3]))
+        try session.removeSenderKey(group: family, sender: "33699999999.0")
+        #expect(try session.senderKey(group: family, sender: "33699999999.0") == nil)
+        #expect(try session.senderKey(group: family, sender: "33600000001.0") == Data([3]))
+    }
+}
+
+/// The daemon's group calls, as far as they go without a connection.
+@Suite struct DaemonGroupTests {
+    func jid(_ text: String) throws -> JID { try #require(JID(text)) }
+
+    @Test func peopleAreAddressesOfPeople() throws {
+        #expect(try LinkDaemon.people(["33600000001@s.whatsapp.net", "100000000000002@lid", "33600000003:4@s.whatsapp.net"]).map(\.description)
+            == ["33600000001@s.whatsapp.net", "100000000000002@lid", "33600000003@s.whatsapp.net"])
+        #expect(try LinkDaemon.people(nil).isEmpty)
+        #expect(throws: LinkDaemon.RequestError.self) { try LinkDaemon.people(["120363000000000001@g.us"]) }
+        #expect(throws: LinkDaemon.RequestError.self) { try LinkDaemon.people(["not an address"]) }
+    }
+
+    @Test func refusalsAreSaidInWords() {
+        #expect(LinkDaemon.groupRefusal(IQError(code: 403, text: "forbidden")).contains("admin"))
+        #expect(LinkDaemon.groupRefusal(IQError(code: 401, text: "")).contains("admin"))
+        #expect(LinkDaemon.groupRefusal(IQError(code: 404, text: "")).contains("does not know that group"))
+        #expect(LinkDaemon.groupRefusal(IQError(code: 406, text: "")).contains("did not accept"))
+        #expect(LinkDaemon.groupRefusal(IQError(code: 429, text: "")).contains("too many"))
+        #expect(LinkDaemon.groupRefusal(IQError(code: 500, text: "")).contains("500"))
+    }
+
+    @Test func membersNamedByHiddenIdAreNotReportedMissing() throws {
+        let anna = try jid("33600000001@s.whatsapp.net")
+        let ben = try jid("33600000002@s.whatsapp.net")
+        let cleo = try jid("33600000003@s.whatsapp.net")
+        let benHidden = try jid("100000000000002@lid")
+        let me = try jid("33699999999@s.whatsapp.net")
+        let participants = [
+            GroupInfo.Participant(jid: me, phone: me, lid: nil, isAdmin: true), GroupInfo.Participant(jid: anna, phone: anna, lid: nil, isAdmin: false),
+            // Ben comes back by hidden id only.
+            GroupInfo.Participant(jid: benHidden, phone: nil, lid: benHidden, isAdmin: false),
+        ]
+        func canonical(_ jid: JID) -> String { jid.nonAD.description }
+        // With the mapping stored, only Cleo is missing.
+        let known = LinkDaemon.notAdded([anna, ben, cleo], to: participants, canonical: canonical, lid: { $0 == ben ? benHidden : nil }, phone: { $0 == benHidden ? ben : nil })
+        #expect(known == [cleo.description])
+        // Asked for by hidden id, found by number.
+        let byNumber = [GroupInfo.Participant(jid: ben, phone: ben, lid: nil, isAdmin: false)]
+        #expect(LinkDaemon.notAdded([benHidden], to: byNumber, canonical: canonical, lid: { $0 == ben ? benHidden : nil }, phone: { $0 == benHidden ? ben : nil }).isEmpty)
+        // Without any mapping there is nothing to match Ben by.
+        #expect(LinkDaemon.notAdded([anna, ben], to: participants, canonical: canonical, lid: { _ in nil }, phone: { _ in nil }) == [ben.description])
+        #expect(LinkDaemon.notAdded([], to: participants, canonical: canonical, lid: { _ in nil }, phone: { _ in nil }).isEmpty)
     }
 }

@@ -98,9 +98,7 @@ struct FieldElement: Equatable {
     init(limbs: [UInt64]) { self.limbs = limbs }
 
     init(littleEndian bytes: [UInt8]) {
-        limbs = (0..<4).map { limb in
-            (0..<8).reduce(UInt64(0)) { $0 | UInt64(bytes[limb * 8 + $1]) << UInt64($1 * 8) }
-        }
+        limbs = littleEndianLimbs(bytes, count: 4)
     }
 
     /// The canonical 32 bytes, little-endian.
@@ -220,9 +218,7 @@ struct Scalar {
     /// 32 bytes as they are (a clamped private key is used unreduced, as libsignal does).
     init(littleEndian data: Data) {
         let bytes = [UInt8](data)
-        limbs = (0..<4).map { limb in
-            (0..<8).reduce(UInt64(0)) { $0 | UInt64(bytes[limb * 8 + $1]) << UInt64($1 * 8) }
-        }
+        limbs = littleEndianLimbs(bytes, count: 4)
     }
 
     var bytes: Data {
@@ -250,9 +246,7 @@ struct Scalar {
     /// A 64-byte hash, little-endian, reduced.
     static func reduce(wide data: Data) -> Scalar {
         let bytes = [UInt8](data)
-        return reduce((0..<8).map { limb in
-            (0..<8).reduce(UInt64(0)) { $0 | UInt64(bytes[limb * 8 + $1]) << UInt64($1 * 8) }
-        })
+        return reduce(littleEndianLimbs(bytes, count: 8))
     }
 
     /// a * b + c modulo the order.
@@ -309,4 +303,19 @@ struct EdwardsPoint {
         if (x * inverse).isOdd { bytes[31] |= 0x80 }
         return Data(bytes)
     }
+}
+
+/// `count` 64-bit limbs read from little-endian bytes. Written as loops: the nested closures it replaces took the
+/// type checker longer than CI's limit.
+private func littleEndianLimbs(_ bytes: [UInt8], count: Int) -> [UInt64] {
+    var limbs = [UInt64](repeating: 0, count: count)
+    for limb in 0..<count {
+        var value: UInt64 = 0
+        for index in 0..<8 {
+            let byte: UInt64 = UInt64(bytes[limb * 8 + index])
+            value |= byte << UInt64(index * 8)
+        }
+        limbs[limb] = value
+    }
+    return limbs
 }

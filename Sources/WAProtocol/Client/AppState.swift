@@ -296,11 +296,13 @@ extension WAClient {
 
     /// Forgets how far the collections were read, so the next pass starts from the snapshots (what was read could not be kept).
     public func forgetAppState() {
+        appStateGeneration += 1
         for name in Self.syncedCollections { try? store.resetAppState(collection: name) }
     }
 
     private func syncOnce(_ name: String) async {
         do {
+            let generation = appStateGeneration
             var state = try store.appState(collection: name) ?? AppStateHash()
             var wantsSnapshot = state.version == 0
             var startedOver = false
@@ -328,7 +330,7 @@ extension WAClient {
                     let filed: [Data: Data?]
                     do {
                         filed = try patch.verify(name: name, state: &state, keys: keys) { try self.store.appStateValueMAC(collection: name, index: $0) }
-                    } catch where patch.isSnapshot {
+                    } catch let error as WAError where patch.isSnapshot {
                         // Each entry is still checked on its own below: take them, and say the whole did not add up.
                         log("\(name): \(error)")
                         var unchecked = AppStateHash()
@@ -344,6 +346,11 @@ extension WAClient {
                         continue rounds
                     }
                     let read = AppStatePatchList.changes(in: patch.mutations, keys: keys)
+                    guard generation == appStateGeneration else {
+                        // What an earlier patch said could not be kept: this pass is void, the next reads from the start.
+                        appStateAgain.insert(name)
+                        return
+                    }
                     if !read.changes.isEmpty { emit(.synced(read.changes)) }
                     total += read.changes.count
                     if read.unreadable > 0 { log("\(name): \(read.unreadable) entries could not be read") }
@@ -412,14 +419,20 @@ extension WAClient {
         return data
     }
 
-    /// Asks the phone for the keys not asked for in the last day. True when every one of them was already asked
+    /// Asks the phone for the keys not asked for in the last day. True when every one of them was first asked
     /// for more than a day ago: the phone does not have them, and waiting longer would block everything else.
+    /// The first ask is the one kept: asking again must not start the day over.
     func askedLongAgo(for ids: [Data], now: Date = Date()) async -> Bool {
-        let asked = ids.map { (id: $0, at: (try? store.appStateKeyAsked(id: $0)) ?? nil) }
-        let overdue = asked.allSatisfy { $0.at.map { now.timeIntervalSince($0) > 86_400 } ?? false }
-        let wanted = asked.filter { $0.at.map { now.timeIntervalSince($0) > 86_400 } ?? true }.map(\.id)
+        let first = ids.map { (id: $0, at: (try? store.appStateKeyAsked(id: $0)) ?? nil) }
+        let overdue = first.allSatisfy { $0.at.map { now.timeIntervalSince($0) > 86_400 } ?? false }
+        for entry in first where entry.at == nil { try? store.saveAppStateKeyAsked(id: entry.id, at: now) }
+        let wanted = first.filter { entry in
+            guard let last = appStateKeyRequests[entry.id] ?? entry.at else { return true }
+            return now.timeIntervalSince(last) > 86_400
+        }.map(\.id)
         if !wanted.isEmpty {
-            for id in wanted { try? store.saveAppStateKeyAsked(id: id, at: now) }
+            for id in wanted { appStateKeyRequests[id] = now }
+            if appStateKeyRequests.count > 500 { appStateKeyRequests = Dictionary(uniqueKeysWithValues: wanted.map { ($0, now) }) }
             await requestAppStateKeys(wanted)
         }
         return overdue

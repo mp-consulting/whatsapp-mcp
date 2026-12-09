@@ -165,7 +165,9 @@ extension WAClient {
         let reply = try await sendIQ(
             namespace: "w:g2", type: "get", to: .groupServerJID,
             content: [Node("participating", [:], [Node("participants"), Node("description")])])
-        let groups = (reply.child("groups")?.children(tagged: "group") ?? []).compactMap(Self.group(from:))
+        let nodes = reply.child("groups")?.children(tagged: "group") ?? []
+        let groups = nodes.compactMap(Self.group(from:))
+        unreadableJoinedGroups = nodes.count - groups.count
         for group in groups { remember(group) }
         return groups
     }

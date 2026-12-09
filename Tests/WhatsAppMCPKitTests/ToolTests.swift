@@ -11,6 +11,8 @@ final class FakeMessenger: Messenger, @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [(method: String, params: [String: Any])] = []
     var failure: String?
+    /// Fails only calls whose `change` is this (a remove after an add that worked).
+    var failingChange: String?
 
     var calls: [(method: String, params: [String: Any])] { lock.withLock { recorded } }
 
@@ -19,6 +21,7 @@ final class FakeMessenger: Messenger, @unchecked Sendable {
         params["_account"] = account
         lock.withLock { recorded.append((method, params)) }
         if let failure { throw ToolError(failure) }
+        if let failingChange, params["change"] as? String == failingChange { throw ToolError("WhatsApp says too many group changes were made lately.") }
         switch method {
         case "status": return ["state": "connected", "jid": DemoData.me]
         case "mark_read": return ["marked": 2]
@@ -181,6 +184,15 @@ final class FakeMessenger: Messenger, @unchecked Sendable {
         #expect(changes.map(\.method) == ["group_members", "group_members"])
         #expect(changes.map { $0.params["change"] as? String } == ["add", "remove"])
         #expect(changes.allSatisfy { $0.params["group"] as? String == DemoData.family })
+
+        // A remove that fails after the add went through still says who was added.
+        messenger.failingChange = "remove"
+        let half = try await call("update_group_members", ["group": .string(DemoData.family), "add": ["Hugo Besson"], "remove": [.string(DemoData.marc)]])
+        #expect((half["added"] as? [String])?.count == 1)
+        #expect(half["removed"] == nil)
+        #expect(((half["failed"] as? [[String: Any]])?.first?["why"] as? String)?.hasPrefix("not removed: WhatsApp says") == true)
+        #expect(await error("update_group_members", ["group": .string(DemoData.family), "remove": [.string(DemoData.marc)]]).contains("too many"))
+        messenger.failingChange = nil
 
         let renamed = try await call("rename_group", ["group": .string(DemoData.trip), "name": "Lisbonne 2027"])
         #expect(renamed["renamed"] as? Bool == true)

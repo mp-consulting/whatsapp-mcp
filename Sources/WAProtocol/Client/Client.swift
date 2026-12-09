@@ -69,6 +69,12 @@ public actor WAClient {
     /// App state collections being fetched, and when each missing key was last asked of the phone.
     var appStateSyncing: Set<String> = []
     var appStateAgain: Set<String> = []
+    /// When each missing key was last asked for since this start (the first time is kept in the store).
+    var appStateKeyRequests: [Data: Date] = [:]
+    /// Goes up when what was read is forgotten: a pass that is running must not file its progress over that.
+    var appStateGeneration = 0
+    /// Groups the last `joinedGroups` answer held but this code could not read.
+    public internal(set) var unreadableJoinedGroups = 0
 
     public init(store: any WAStore, identity: ClientIdentity = ClientIdentity(), log: @escaping @Sendable (String) -> Void = { _ in }) throws {
         self.store = store

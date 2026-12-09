@@ -309,6 +309,9 @@ import Testing
         #expect(await client.askedLongAgo(for: [keyID], now: now.addingTimeInterval(3600)) == false)
         #expect(try store.appStateKeyAsked(id: keyID) == now)
         #expect(await client.askedLongAgo(for: [keyID], now: now.addingTimeInterval(90_000)) == true)
+        // Asking again does not start the day over: the next round and the next collection go on too.
+        #expect(try store.appStateKeyAsked(id: keyID) == now)
+        #expect(await client.askedLongAgo(for: [keyID], now: now.addingTimeInterval(90_010)) == true)
         // A new unknown key beside the old one makes it wait again.
         #expect(await client.askedLongAgo(for: [keyID, Data([9])], now: now.addingTimeInterval(200_000)) == false)
     }

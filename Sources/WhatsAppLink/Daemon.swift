@@ -160,7 +160,11 @@ public actor LinkDaemon {
             for group in groups { try ingest.group(group) }
             // A group this number was removed from, or left on the phone, is no longer in the list.
             let own = self.own
-            if !own.isEmpty { try chats.write { try $0.keepMemberships(of: own, to: groups.map(\.jid.description)) } }
+            // Only when the list is whole: an empty or half-read answer must not take this number out of its groups.
+            let unreadable = await client.unreadableJoinedGroups
+            if !own.isEmpty, !groups.isEmpty, unreadable == 0 {
+                try chats.write { try $0.keepMemberships(of: own, to: groups.map(\.jid.description)) }
+            }
             log("groups refreshed: \(groups.count)")
         } catch {
             log("refreshing groups failed: \(error)")
@@ -515,10 +519,22 @@ public actor LinkDaemon {
         }
         let members = try people(params, "members")
         let info = try await groupCall { try await self.client.createGroup(name: name, participants: members) }
-        try ingest.group(info)
-        try chats.write { try $0.upsertChat(info.jid.description, name: info.name, lastMessageAt: Date()) }
+        // The group exists from here on: a local write that fails must not make this look like a failure.
+        do {
+            try ingest.group(info)
+            try chats.write { try $0.upsertChat(info.jid.description, name: info.name, lastMessageAt: Date()) }
+        } catch {
+            log("storing a new group failed: \(error)")
+        }
         let joined = Set(info.participants.map { ingest.canonical($0.phone ?? $0.jid) })
-        let missing = members.map { ingest.canonical($0) }.filter { !joined.contains($0) }
+        // WhatsApp may name a member by hidden id only: match those through the stored mapping too.
+        let hidden = Set(info.participants.map(\.jid.nonAD))
+        let missing = members.filter { member in
+            if joined.contains(ingest.canonical(member)) || hidden.contains(member.nonAD) { return false }
+            if let lid = (try? session.lid(forPhone: member.nonAD)) ?? nil, hidden.contains(lid.nonAD) { return false }
+            if let phone = (try? session.phone(forLID: member.nonAD)) ?? nil, joined.contains(ingest.canonical(phone)) { return false }
+            return true
+        }.map { ingest.canonical($0) }
         return ["group": info.jid.description, "name": info.name, "members": Array(joined).sorted(), "not_added": missing]
     }
 

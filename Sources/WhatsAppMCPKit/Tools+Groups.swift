@@ -153,10 +153,16 @@ extension WhatsAppToolbox {
             count += outcome.done.count
         }
         if !remove.isEmpty {
-            let outcome = memberResults(try await daemon("group_members", ["group": group, "change": "remove", "members": remove]))
-            pairs.append(("removed", outcome.done.isEmpty ? nil : .array(outcome.done.map { .string($0) })))
-            failed += outcome.failed
-            count += outcome.done.count
+            do {
+                let outcome = memberResults(try await daemon("group_members", ["group": group, "change": "remove", "members": remove]))
+                pairs.append(("removed", outcome.done.isEmpty ? nil : .array(outcome.done.map { .string($0) })))
+                failed += outcome.failed
+                count += outcome.done.count
+            } catch where !add.isEmpty {
+                // The adding is done and seen by the group: say so, with what went wrong after it.
+                let why = "not removed: \(String(describing: error))"
+                failed += remove.map { .obj([("who", .string(person($0))), ("why", .string(why))]) }
+            }
         }
         pairs.append(("failed", failed.isEmpty ? nil : .array(failed)))
         return ToolReply(json: .obj(pairs), summary: "changed \(count) member\(count == 1 ? "" : "s") of \(chatName(group))")

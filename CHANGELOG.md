@@ -11,6 +11,8 @@
   noticed and read again.
 - Fixed: reactions were accepted by WhatsApp but reached nobody. So were edits and deletions in some cases.
 - Fixed: a group this number left or was removed from no longer shows it as a member.
+- Fixed: a key the phone never sends held chat state back for more than the one day intended.
+- Fixed: adding and removing group members in one call no longer hides the additions when the removal fails.
 - The approval prompt says what it does: "Delete this message?", "Leave this group?", with buttons to match.
 - `build-app.sh --install` restarts the daemon of every linked number, not only the first.
 

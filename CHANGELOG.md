@@ -1,9 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (2026-12-09)
 
 - Contact names come from the phone's address book (app state sync), and follow when a contact is added, renamed or
   removed there. People are found by the name you saved them under, not only the name they chose.
+- Chats muted, archived, pinned or marked as read on the phone show that way here too.
+- Four group tools: `create_group`, `update_group_members`, `rename_group`, `leave_group` (26 tools in all). Each waits
+  for approval like a message, and takes at most 10 people at a time.
+- The sync of what the phone keeps is checked as a whole (collection hash and signatures), so a missed change is
+  noticed and read again.
+- Fixed: reactions were accepted by WhatsApp but reached nobody. So were edits and deletions in some cases.
+- Fixed: a group this number left or was removed from no longer shows it as a member.
+- The approval prompt says what it does: "Delete this message?", "Leave this group?", with buttons to match.
 - `build-app.sh --install` restarts the daemon of every linked number, not only the first.
 
 ## 0.1.0 (2026-12-09)

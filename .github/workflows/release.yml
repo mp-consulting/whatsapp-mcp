@@ -62,6 +62,27 @@ jobs:
       - name: Build app
         run: VERSION="${TAG#v}" BUILD_NUMBER="$GITHUB_RUN_NUMBER" Scripts/build-app.sh
 
+      # The app gets its own ticket before it goes into the image: stapling the image alone leaves the copy
+      # in Applications without one, and its first launch then needs Apple's servers.
+      - name: Notarize app
+        if: env.NOTARIZE == 'true'
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          APP="$HOME/Library/Caches/WhatsAppMCP/dist/WhatsApp MCP.app"
+          KEY="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY_ID.p8"
+          ZIP="$RUNNER_TEMP/app.zip"
+          trap 'rm -f "$KEY" "$ZIP"' EXIT
+          (umask 077 && printf '%s\n' "$APPLE_API_KEY" > "$KEY")
+          ditto -c -k --keepParent "$APP" "$ZIP"
+          xcrun notarytool submit "$ZIP" --key "$KEY" --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER" --wait
+          xcrun stapler staple "$APP"
+          xcrun stapler validate "$APP"
+          codesign --verify --deep --strict "$APP"
+
       - name: Make disk image
         run: |
           DMG="$HOME/Library/Caches/WhatsAppMCP/dist/WhatsAppMCP-${TAG#v}.dmg"

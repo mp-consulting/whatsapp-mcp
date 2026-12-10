@@ -142,51 +142,64 @@ struct MenuContent: View {
     }
 }
 
-/// Segmented tab bar with a count badge on WhatsApp and a dot on Claude when something needs doing.
-struct TabBar: View {
-    @Bindable var model: AgentModel
-    let selected: PanelTab
-    let select: (PanelTab) -> Void
-    /// One selection pill that slides from tab to tab, like a segmented control.
+/// A segmented bar with one selection pill that slides from item to item; ⌘1, ⌘2… pick an item.
+struct SegmentBar<Item: Hashable & Identifiable, Label: View>: View {
+    let items: [Item]
+    let selected: Item
+    let select: (Item) -> Void
+    @ViewBuilder var label: (Item) -> Label
     @Namespace private var pill
 
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(PanelTab.allCases) { tab in
-                Button { select(tab) } label: {
-                    HStack(spacing: 5) {
-                        Text(tab.rawValue)
-                        if tab == .whatsapp, !model.pending.isEmpty {
-                            Text("\(model.pending.count)")
-                                .contentTransition(.numericText(value: Double(model.pending.count)))
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.black)
-                                .padding(.horizontal, 5)
-                                .frame(minWidth: 16, minHeight: 16)
-                                .background(Capsule().fill(Color.orange))
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                Button { select(item) } label: {
+                    label(item)
+                        .font(.callout.weight(selected == item ? .semibold : .regular))
+                        .frame(maxWidth: .infinity, minHeight: 26)
+                        .contentShape(Rectangle())
+                        .background {
+                            if selected == item {
+                                RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.14))
+                                    .matchedGeometryEffect(id: "pill", in: pill)
+                            }
                         }
-                        if tab == .claude, model.claudeNeedsAction {
-                            Circle().fill(Color.orange).frame(width: 6, height: 6)
-                        }
-                    }
-                    .font(.callout.weight(selected == tab ? .semibold : .regular))
-                    .frame(maxWidth: .infinity, minHeight: 26)
-                    .contentShape(Rectangle())
-                    .background {
-                        if selected == tab {
-                            RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.14))
-                                .matchedGeometryEffect(id: "pill", in: pill)
-                        }
-                    }
                 }
                 .buttonStyle(PressableButtonStyle())
-                .keyboardShortcut(KeyEquivalent(Character("\((PanelTab.allCases.firstIndex(of: tab) ?? 0) + 1)")), modifiers: .command)
-                .accessibilityAddTraits(selected == tab ? [.isButton, .isSelected] : .isButton)
+                .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                .accessibilityAddTraits(selected == item ? [.isButton, .isSelected] : .isButton)
             }
         }
         .padding(2)
         .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.07)))
         .animatesChanges(of: selected)
+    }
+}
+
+/// The panel's tabs, with a count badge on WhatsApp and a dot on Claude when something needs doing.
+struct TabBar: View {
+    @Bindable var model: AgentModel
+    let selected: PanelTab
+    let select: (PanelTab) -> Void
+
+    var body: some View {
+        SegmentBar(items: PanelTab.allCases, selected: selected, select: select) { tab in
+            HStack(spacing: 5) {
+                Text(tab.rawValue)
+                if tab == .whatsapp, !model.pending.isEmpty {
+                    Text("\(model.pending.count)")
+                        .contentTransition(.numericText(value: Double(model.pending.count)))
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 5)
+                        .frame(minWidth: 16, minHeight: 16)
+                        .background(Capsule().fill(Color.orange))
+                }
+                if tab == .claude, model.claudeNeedsAction {
+                    Circle().fill(Color.orange).frame(width: 6, height: 6)
+                }
+            }
+        }
         .animatesChanges(of: model.pending.count)
     }
 }
@@ -822,169 +835,147 @@ struct SettingsView: View {
         var id: String { rawValue }
     }
     @State var tab: Tab = .app
-    @Namespace private var pill
-
-    /// The same bar as the panel's, so the window reads as part of the same app.
-    private var tabRow: some View {
-        HStack(spacing: 2) {
-            ForEach(Tab.allCases) { item in
-                Button { tab = item } label: {
-                    Text(item.rawValue)
-                        .font(.callout.weight(tab == item ? .semibold : .regular))
-                        .frame(maxWidth: .infinity, minHeight: 26)
-                        .contentShape(Rectangle())
-                        .background {
-                            if tab == item {
-                                RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.14)).matchedGeometryEffect(id: "pill", in: pill)
-                            }
-                        }
-                }
-                .buttonStyle(PressableButtonStyle())
-                .keyboardShortcut(KeyEquivalent(Character("\((Tab.allCases.firstIndex(of: item) ?? 0) + 1)")), modifiers: .command)
-                .accessibilityAddTraits(tab == item ? [.isButton, .isSelected] : .isButton)
-            }
-        }
-        .padding(2)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.07)))
-        .animatesChanges(of: tab)
-        .padding(.horizontal, 20)
-        .padding(.top, 14)
-        .padding(.bottom, 2)
-    }
 
     var body: some View {
         VStack(spacing: 0) {
-            tabRow
-            switch tab {
-            case .sending:
+            // The same bar as the panel's, so the window reads as part of the same app.
+            SegmentBar(items: Tab.allCases, selected: tab, select: { tab = $0 }) { Text($0.rawValue) }
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+                .padding(.bottom, 2)
             Form {
-            Section("Sending") {
-                Picker("When asked to send", selection: $model.settings.sendPolicy) {
-                    Text("Ask me first").tag(SendPolicy.confirm)
-                    Text("Send right away").tag(SendPolicy.allow)
-                    Text("Never send").tag(SendPolicy.never)
+                switch tab {
+                case .app: appSections
+                case .numbers: numbersSections
+                case .claude: claudeSections
+                case .sending: sendingSections
+                case .remote: RemoteSection(model: model)
                 }
-                Stepper("Wait up to \(Int(model.settings.approvalTimeout)) s for my answer", value: $model.settings.approvalTimeout, in: 30...600, step: 30)
-                Toggle(isOn: $model.settings.allowChanges) {
-                    Text("Let Claude change chats")
-                    Text("Reactions, edits, deletions, read marks, chat and group changes, and lookups on WhatsApp.")
-                }
-                Toggle(isOn: $model.settings.showTyping) {
-                    Text("Show “typing…” before a message goes out")
-                    // What it costs is said here, not in a tooltip: it changes what other people see of you.
-                    Text("The chat sees you typing for a few seconds, and you show as online meanwhile.")
-                }
-            }
-            Section("Files") {
-                TextField("Save files only into (folders, comma-separated)", text: list(\.writeDirectories))
-                TextField("Send files only from (folders, comma-separated)", text: list(\.attachDirectories))
-            }
             }
             .formStyle(.grouped)
-            case .numbers:
-            Form {
-            Section(model.accounts.count > 1 ? "Linked numbers" : "Linked phone") {
-                ForEach(model.accounts) { account in
-                    let link = model.link(of: account.id)
-                    LabeledContent {
-                        HStack {
-                            Text(link.number ?? "Not linked").foregroundStyle(.secondary)
-                            if !link.isLinked { Button("Link…") { model.startLinking(account.id) } }
-                            // The ways out sit one step away, and each asks first.
-                            Menu {
-                                if link.isLinked { Button("Unlink…") { unlinking = account } }
-                                Button(account.id == Accounts.defaultID ? "Unlink and Erase Chats…" : "Remove This Number…", role: .destructive) {
-                                    erasing = account
-                                }
-                            } label: {
-                                Image(systemName: "ellipsis.circle")
-                            }
-                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                            .accessibilityLabel("More for \(account.label)").help("Unlink or remove \(account.label)")
-                        }
-                    } label: {
-                        AccountLabelField(label: account.label) { model.rename(account.id, to: $0) }
-                    }
-                }
-                Button("Link Another Number…") { model.addAccount() }
-                    .confirmationDialog(
-                        "Unlink \(unlinking?.label ?? "")?", isPresented: Binding(get: { unlinking != nil }, set: { if !$0 { unlinking = nil } }),
-                        presenting: unlinking
-                    ) { account in
-                        Button("Unlink") { model.unlink(account.id, erase: false) }
-                    } message: { _ in
-                        Text("New messages stop arriving here. The chats already on this Mac stay; linking again needs the phone.")
-                    }
-                LabeledContent("On this Mac") { Text(model.footerLine).foregroundStyle(.secondary) }
-                // One dialog for the section (on the rows it would be installed once per number).
-                    .confirmationDialog(
-                    "Erase the chats of \(erasing?.label ?? "") stored on this Mac?", isPresented: Binding(get: { erasing != nil }, set: { if !$0 { erasing = nil } }),
-                    presenting: erasing
-                ) { account in
-                    Button(account.id == Accounts.defaultID ? "Unlink and Erase" : "Unlink and Remove", role: .destructive) {
-                        if account.id == Accounts.defaultID { model.unlink(account.id, erase: true) } else { model.removeAccount(account.id) }
-                    }
-                } message: { _ in
-                    Text("This Mac leaves that number's linked devices and its copy of the chats is deleted. The phone keeps everything.")
-                }
-                Text("Chats are stored on this Mac only, readable by your account. WhatsApp does not support other apps as linked devices: it can restrict accounts that use them.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            }
-            .formStyle(.grouped)
-            case .claude:
-            Form {
-            Section("Claude") {
-                ClaudeRows(model: model)
-                LabeledContent("Server") { Text(model.serverPath).font(.caption.monospaced()).textSelection(.enabled) }
-                HStack {
-                    Button("Copy Claude Code command") { model.copy(model.claudeCodeCommand) }
-                    Button("Copy Claude app config") { model.copy(model.desktopConfig) }
-                }
-            }
-            }
-            .formStyle(.grouped)
-            case .remote:
-            Form {
-            RemoteSection(model: model)
-            }
-            .formStyle(.grouped)
-            case .app:
-            Form {
-            Section("App") {
-                Toggle("Open at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
-            }
-            Section("Updates") {
-                Toggle("Check for updates every day", isOn: $model.settings.checkForUpdates)
-                    .disabled(!model.updater.isEnabled)
-                Toggle("Update installed Claude skills with the app", isOn: $model.settings.updateInstalledSkills)
-                HStack {
-                    Text("Version \(model.updater.currentVersion?.description ?? WhatsAppMCPVersion.current)")
-                    Spacer()
-                    switch model.updater.state {
-                    case .checking: ProgressView().controlSize(.small)
-                    case .upToDate: Text("Up to date").foregroundStyle(.secondary)
-                    case .available(let release): Text("\(release.version.description) available").foregroundStyle(.tint)
-                    case .installing(_, let progress):
-                        ProgressView(value: progress.fraction).frame(width: 120).help(progress.step)
-                    case .installedElsewhere(let version):
-                        Button("Relaunch to Use \(version.description)") { model.updater.relaunchIntoInstalledVersion() }
-                    case .failed(let message): Text(message).foregroundStyle(.red).lineLimit(2)
-                    case .idle: EmptyView()
-                    }
-                    Button("Check Now") { Task { await model.updater.check() } }.disabled(!model.updater.isEnabled)
-                }
-                if !model.updater.isEnabled {
-                    Text("Updates are available in builds signed by the developer (from GitHub Releases).")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            }
-            .formStyle(.grouped)
-            }
         }
         .frame(width: 560, height: 520, alignment: .top)
         .onChange(of: model.settings) { model.save() }
+    }
+
+    /// Login item and updates.
+    @ViewBuilder private var appSections: some View {
+        Section("App") {
+            Toggle("Open at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
+        }
+        Section("Updates") {
+            Toggle("Check for updates every day", isOn: $model.settings.checkForUpdates)
+                .disabled(!model.updater.isEnabled)
+            Toggle("Update installed Claude skills with the app", isOn: $model.settings.updateInstalledSkills)
+            HStack {
+                Text("Version \(model.updater.currentVersion?.description ?? WhatsAppMCPVersion.current)")
+                Spacer()
+                switch model.updater.state {
+                case .checking: ProgressView().controlSize(.small)
+                case .upToDate: Text("Up to date").foregroundStyle(.secondary)
+                case .available(let release): Text("\(release.version.description) available").foregroundStyle(.tint)
+                case .installing(_, let progress):
+                    ProgressView(value: progress.fraction).frame(width: 120).help(progress.step)
+                case .installedElsewhere(let version):
+                    Button("Relaunch to Use \(version.description)") { model.updater.relaunchIntoInstalledVersion() }
+                case .failed(let message): Text(message).foregroundStyle(.red).lineLimit(2)
+                case .idle: EmptyView()
+                }
+                Button("Check Now") { Task { await model.updater.check() } }.disabled(!model.updater.isEnabled)
+            }
+            if !model.updater.isEnabled {
+                Text("Updates are available in builds signed by the developer (from GitHub Releases).")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// The linked numbers and what is kept on this Mac.
+    @ViewBuilder private var numbersSections: some View {
+        Section(model.accounts.count > 1 ? "Linked numbers" : "Linked phone") {
+            ForEach(model.accounts) { account in
+                let link = model.link(of: account.id)
+                LabeledContent {
+                    HStack {
+                        Text(link.number ?? "Not linked").foregroundStyle(.secondary)
+                        if !link.isLinked { Button("Link…") { model.startLinking(account.id) } }
+                        // The ways out sit one step away, and each asks first.
+                        Menu {
+                            if link.isLinked { Button("Unlink…") { unlinking = account } }
+                            Button(account.id == Accounts.defaultID ? "Unlink and Erase Chats…" : "Remove This Number…", role: .destructive) {
+                                erasing = account
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .accessibilityLabel("More for \(account.label)").help("Unlink or remove \(account.label)")
+                    }
+                } label: {
+                    AccountLabelField(label: account.label) { model.rename(account.id, to: $0) }
+                }
+            }
+            Button("Link Another Number…") { model.addAccount() }
+                .confirmationDialog(
+                    "Unlink \(unlinking?.label ?? "")?", isPresented: Binding(get: { unlinking != nil }, set: { if !$0 { unlinking = nil } }),
+                    presenting: unlinking
+                ) { account in
+                    Button("Unlink") { model.unlink(account.id, erase: false) }
+                } message: { _ in
+                    Text("New messages stop arriving here. The chats already on this Mac stay; linking again needs the phone.")
+                }
+            LabeledContent("On this Mac") { Text(model.footerLine).foregroundStyle(.secondary) }
+            // One dialog for the section (on the rows it would be installed once per number).
+                .confirmationDialog(
+                "Erase the chats of \(erasing?.label ?? "") stored on this Mac?", isPresented: Binding(get: { erasing != nil }, set: { if !$0 { erasing = nil } }),
+                presenting: erasing
+            ) { account in
+                Button(account.id == Accounts.defaultID ? "Unlink and Erase" : "Unlink and Remove", role: .destructive) {
+                    if account.id == Accounts.defaultID { model.unlink(account.id, erase: true) } else { model.removeAccount(account.id) }
+                }
+            } message: { _ in
+                Text("This Mac leaves that number's linked devices and its copy of the chats is deleted. The phone keeps everything.")
+            }
+            Text("Chats are stored on this Mac only, readable by your account. WhatsApp does not support other apps as linked devices: it can restrict accounts that use them.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    /// How Claude Code and the Claude app reach the server.
+    @ViewBuilder private var claudeSections: some View {
+        Section("Claude") {
+            ClaudeRows(model: model)
+            LabeledContent("Server") { Text(model.serverPath).font(.caption.monospaced()).textSelection(.enabled) }
+            HStack {
+                Button("Copy Claude Code command") { model.copy(model.claudeCodeCommand) }
+                Button("Copy Claude app config") { model.copy(model.desktopConfig) }
+            }
+        }
+    }
+
+    /// What Claude may send and change, and which folders files go to and come from.
+    @ViewBuilder private var sendingSections: some View {
+        Section("Sending") {
+            Picker("When asked to send", selection: $model.settings.sendPolicy) {
+                Text("Ask me first").tag(SendPolicy.confirm)
+                Text("Send right away").tag(SendPolicy.allow)
+                Text("Never send").tag(SendPolicy.never)
+            }
+            Stepper("Wait up to \(Int(model.settings.approvalTimeout)) s for my answer", value: $model.settings.approvalTimeout, in: 30...600, step: 30)
+            Toggle(isOn: $model.settings.allowChanges) {
+                Text("Let Claude change chats")
+                Text("Reactions, edits, deletions, read marks, chat and group changes, and lookups on WhatsApp.")
+            }
+            Toggle(isOn: $model.settings.showTyping) {
+                Text("Show “typing…” before a message goes out")
+                // What it costs is said here, not in a tooltip: it changes what other people see of you.
+                Text("The chat sees you typing for a few seconds, and you show as online meanwhile.")
+            }
+        }
+        Section("Files") {
+            TextField("Save files only into (folders, comma-separated)", text: list(\.writeDirectories))
+            TextField("Send files only from (folders, comma-separated)", text: list(\.attachDirectories))
+        }
     }
 
     private func list(_ keyPath: WritableKeyPath<WhatsAppMCPKit.Settings, [String]>) -> Binding<String> {

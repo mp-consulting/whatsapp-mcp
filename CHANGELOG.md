@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-10)
 
 - New tool `update_chat`: mute, pin or archive a chat. The phone and the other devices follow.
 - New tool `delete_chat`: delete a chat with its history, on the phone too, after the user's OK.

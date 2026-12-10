@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 (2026-12-10)
+
+- The app in the disk image carries its own notarization ticket, so its first launch works without a connection
+  to Apple.
+- The readme shows the app (pictures made from the demo account).
+
 ## 0.2.0 (2026-12-10)
 
 - New tool `update_chat`: mute, pin or archive a chat. The phone and the other devices follow.

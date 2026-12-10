@@ -61,7 +61,8 @@ final class AgentModel {
         return FileManager.default.isExecutableFile(atPath: besideExecutable) ? besideExecutable : "whatsapp-mcp"
     }()
     /// The Claude app read its config before this app changed it (see `refreshClients`).
-    private(set) var claudeAppNeedsRestart = false
+    /// Settable for the staged snapshots.
+    var claudeAppNeedsRestart = false
     /// WhatsApp is both this app's server and the Claude extension in the Claude app (see `refreshClients`).
     private(set) var isSetUpTwiceInClaudeApp = false
     @ObservationIgnored private var isRunningChecks = false

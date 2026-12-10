@@ -29,7 +29,8 @@ Scripts/embed-skills.sh          # after editing Skills/*/SKILL.md (a test fails
 swift Scripts/make-icon.swift Resources
 
 WHATSAPP_MCP_SUPPORT_DIR=<empty dir> whatsapp-mcp demo    # demo chats; then `call <tool>` against them
-"WhatsApp MCP.app/Contents/MacOS/WhatsApp MCP" --snapshot <dir>   # the panel's tabs as PNG
+"WhatsApp MCP.app/Contents/MacOS/WhatsApp MCP" --snapshot <dir>   # the panel, settings tabs and approvals as PNG
+# README pictures (docs/images): `demo` into an empty dir, then --snapshot <dir> --demo with that WHATSAPP_MCP_SUPPORT_DIR
 ```
 
 ## Runtime

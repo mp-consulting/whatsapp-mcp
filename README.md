@@ -11,6 +11,15 @@ runtime needed.
 > third-party linked devices, and it can restrict or ban accounts that use them. Use it with an account you can
 > afford to lose access to, and do not use it for bulk or automated messaging. Not affiliated with WhatsApp or Meta.
 
+<p align="center">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/tab-whatsapp-light.png"><img src="docs/images/tab-whatsapp.png" width="300" alt="The menu bar panel: link status and what Claude asked for"></picture>
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/tab-claude-light.png"><img src="docs/images/tab-claude.png" width="300" alt="The Claude tab: connections and skills"></picture>
+</p>
+<p align="center">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/approval-samples-light.png"><img src="docs/images/approval-samples.png" width="340" alt="Approvals: each request says what it will do"></picture>
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/settings-sending-light.png"><img src="docs/images/settings-sending.png" width="400" alt="Settings: what Claude may send and change"></picture>
+</p>
+
 ## How it works
 
 ```

@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import WhatsAppMCPKit
+import WhatsAppStore
 
 /// Menu bar agent: status, send approvals, Claude setup, skills, activity and settings for the MCP server.
 @main
@@ -50,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 // Let the model load status, activity and approvals first.
                 try? await Task.sleep(nanoseconds: 6_000_000_000)
+                if CommandLine.arguments.contains("--demo") { Snapshots.stage(model) }
                 Snapshots.render(model: model, to: folder)
                 NSApp.terminate(nil)
             }
@@ -108,6 +110,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// `--snapshot DIR`: renders each tab and the approval window to PNG without a screen (for the README).
 @MainActor
 enum Snapshots {
+    /// `--demo` with `--snapshot`, on a folder filled by `whatsapp-mcp demo`: shows the made-up account as connected
+    /// and Claude as set up, with a few requests in the activity list, so the pictures show a working app.
+    static func stage(_ model: AgentModel) {
+        for account in model.accounts {
+            var link = model.link(of: account.id)
+            link.state = "connected"
+            link.detail = nil
+            if let counts = try? ChatStore(path: StorePaths.chatDatabase(for: account.id).path, readOnly: true).counts() {
+                link.chats = counts.chats
+                link.messages = counts.messages
+            }
+            model.links[account.id] = link
+        }
+        model.lastError = nil
+        model.claudeAppNeedsRestart = false
+        model.clientStatus = Dictionary(uniqueKeysWithValues: ClientInstaller.Client.allCases.map { ($0, .installed) })
+        let requests: [(tool: String, summary: String, isWrite: Bool, minutes: Double)] = [
+            ("send_message", "Sent to Léa Fontaine", true, 2), ("search_messages", "4 messages about “dimanche”", false, 3),
+            ("extract_text", "Voice note from Hugo: 64 words", false, 11), ("list_chats", "6 chats with unread messages", false, 12),
+        ]
+        model.activity = requests.map {
+            ActivityEntry(
+                date: Date().addingTimeInterval(-$0.minutes * 60), pid: 1, client: "Claude", tool: $0.tool, ok: true, milliseconds: 40,
+                summary: $0.summary, isWrite: $0.isWrite)
+        }
+    }
+
     static func render(model: AgentModel, to folder: URL) {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var windows: [NSWindow] = []

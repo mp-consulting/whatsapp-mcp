@@ -22,13 +22,15 @@ extension WhatsAppToolbox {
             ToolDefinition(
                 tool: Self.tool(
                     "send_file", "Send a file",
-                    "Sends a file from this Mac: JPEG and PNG as photos, MP4 as video, audio as audio (or a voice note), anything else as a document. May wait for the user's OK.",
+                    "Sends a file from this Mac: JPEG and PNG as photos, MP4 as video (or as a GIF that loops), audio as audio (or a voice note), WebP as a sticker when asked, anything else as a document. May wait for the user's OK.",
                     Schema.object(
                         [
                             "to": Self.recipient, "path": Schema.string("The file's absolute path."),
                             "caption": Schema.string("Text to send with it."),
                             "as_document": Schema.boolean("Send a photo or video as a file, uncompressed and with its name."),
                             "voice_note": Schema.boolean("Send audio as a voice note (it should be Ogg Opus)."),
+                            "gif": Schema.boolean("Send an MP4 as a GIF: it loops, without sound."),
+                            "sticker": Schema.boolean("Send a WebP image as a sticker (512 × 512, no caption)."),
                             "reply_to": Schema.string("The id of a message in that chat to answer."),
                         ], required: ["to", "path"]), kind: .send, openWorld: true),
                 kind: .send, run: { [self] in try await sendFile($0) }),
@@ -69,9 +71,11 @@ extension WhatsAppToolbox {
                 kind: .change, run: { [self] in try await markRead($0) }),
             ToolDefinition(
                 tool: Self.tool(
-                    "delete_message", "Delete a sent message for everyone",
-                    "Deletes a message the user sent, for everyone in the chat. It cannot be undone, and the chat shows that a message was deleted. May wait for the user's OK.",
-                    Schema.object(["id": Self.messageID, "chat": Self.messageChat], required: ["id"]), kind: .change, destructive: true,
+                    "delete_message", "Delete a message",
+                    "Deletes a message. `for`: `everyone` (default) deletes a message the user sent for everyone in the chat, which shows that a message was deleted; `me` deletes any message on the user's own phone and devices only. It cannot be undone. May wait for the user's OK.",
+                    Schema.object(
+                        ["id": Self.messageID, "chat": Self.messageChat, "for": Schema.string("`everyone` (default) or `me`.")], required: ["id"]),
+                    kind: .change, destructive: true,
                     openWorld: true),
                 kind: .change, run: { [self] in try await deleteMessage($0) }),
         ]
@@ -103,7 +107,7 @@ extension WhatsAppToolbox {
         ]
     }
 
-    private func sentReply(_ result: [String: Any], chat: String, what: String) -> ToolReply {
+    func sentReply(_ result: [String: Any], chat: String, what: String) -> ToolReply {
         let name = chatName(chat)
         return ToolReply(
             json: .obj([
@@ -135,6 +139,14 @@ extension WhatsAppToolbox {
         if !caption.isEmpty { params["caption"] = caption }
         if try arguments.bool("as_document") == true { params["as_document"] = true }
         if try arguments.bool("voice_note") == true { params["voice_note"] = true }
+        if try arguments.bool("gif") == true {
+            guard path.lowercased().hasSuffix(".mp4") else { throw ToolError("WhatsApp plays GIFs from MP4 video: convert the file to MP4 first.") }
+            params["gif"] = true
+        }
+        if try arguments.bool("sticker") == true {
+            guard path.lowercased().hasSuffix(".webp") else { throw ToolError("A sticker is a WebP image (512 × 512).") }
+            params["sticker"] = true
+        }
         if let reply = try arguments.string("reply_to") { params["quoted_id"] = reply }
         return sentReply(try await daemon("send_file", params), chat: chat, what: "sent \((path as NSString).lastPathComponent)")
     }
@@ -183,7 +195,19 @@ extension WhatsAppToolbox {
     private func deleteMessage(_ arguments: Arguments) async throws -> ToolReply {
         try requireChanges()
         let message = try locate(arguments)
-        guard message.isFromMe else { throw ToolError("Only the user's own messages can be deleted for everyone.") }
+        let scope = try arguments.string("for")?.lowercased() ?? "everyone"
+        if scope == "me" {
+            let name = chatName(message.chat)
+            try await authorizeGroupChange(
+                tool: "delete_message", title: "Delete a message for you in \(name)", to: [name],
+                text: "Delete for me: " + (message.text ?? "(\(message.kind))"), what: "Deleting a message", also: "deletions")
+            _ = try await daemon("message_state", ["chat": message.chat, "id": message.id, "delete": true])
+            return ToolReply(
+                json: .obj([("deleted", .bool(true)), ("for", .string("me")), ("id", .string(message.id)), ("chat", .string(message.chat))]),
+                summary: "deleted a message for me in \(message.chatName)")
+        }
+        guard scope == "everyone" else { throw ToolError("for is everyone or me.") }
+        guard message.isFromMe else { throw ToolError("Only the user's own messages can be deleted for everyone. Pass for: me to delete it on the user's side only.") }
         guard !message.isDeleted else { throw ToolError("That message is already deleted.") }
         try await authorizeSend(
             tool: "delete_message", chat: message.chat, text: "Delete for everyone: " + (message.text ?? "(\(message.kind))"),

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import WhatsAppMCPKit
 
 /// Menu bar agent: status, send approvals, Claude setup, skills, activity and settings for the MCP server.
 @main
@@ -136,6 +137,23 @@ enum Snapshots {
             save(MenuContent(model: model, fixedTab: .claude), "tab-claude")
             save(MenuContent(model: model, fixedTab: .settings), "tab-settings")
             save(ApprovalWindow(model: model), "approval")
+            for (tab, name) in [(SettingsView.Tab.app, "app"), (.sending, "sending"), (.numbers, "numbers"), (.claude, "claude"), (.remote, "remote")] {
+                save(SettingsView(model: model, tab: tab), "settings-\(name)")
+            }
+            // One of each kind of question, to check their wording side by side.
+            func sample(_ tool: String, _ kind: ApprovalRequest.Kind, _ subject: String, _ to: [String], _ text: String) -> ApprovalRequest {
+                ApprovalRequest(
+                    id: UUID(), created: Date(), tool: tool, client: "Claude", from: nil, to: to, cc: [], bcc: [], subject: subject, bodyPreview: text,
+                    attachments: [], status: .pending, decided: nil, kind: kind)
+            }
+            let samples = [
+                sample("send_poll", .send, "", ["Léa Fontaine"], "📊 Quel jour ?\n• Samedi\n• Dimanche"),
+                sample("join_group", .change, "Join “Voisins”", ["Voisins"], "12 members. The group sees you join, and its members see your number."),
+                sample("update_group", .change, "Change the settings of Famille", ["Famille"], "Description: Dimanche chez mamie\nOnly admins send messages"),
+                sample("delete_message", .change, "Delete a message for you in Famille", ["Famille"], "Delete for me: On se retrouve à 10 h"),
+                sample("clear_chat", .change, "Empty the chat with Léa Fontaine", ["Léa Fontaine"], "Every message goes, on your phone and your other devices too. It cannot be undone."),
+            ]
+            save(VStack(spacing: 12) { ForEach(samples) { ApprovalBlock(request: $0) { _ in } } }.padding(16).frame(width: 460), "approval-samples")
             if model.settings.remoteAccess {
                 save(Form { RemoteSection(model: model) }.formStyle(.grouped).frame(width: 540), "settings-remote")
                 if let connect = model.pending.first(where: { $0.action == .connect }) {

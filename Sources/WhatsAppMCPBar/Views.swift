@@ -360,7 +360,7 @@ struct SettingsTab: View {
             .labelsHidden()
             .fixedSize()
         }
-        SettingRow("Let Claude change chats", detail: "Reactions, edits, deletions for everyone, marking as read.") {
+        SettingRow("Let Claude change chats", detail: "Reactions, edits, deletions, read marks, chat and group changes, and lookups on WhatsApp.") {
             Toggle("", isOn: $model.settings.allowChanges).labelsHidden()
         }
         SectionDivider()
@@ -811,9 +811,53 @@ struct SettingsView: View {
     @Bindable var model: AgentModel
     @State private var erasing: Account?
     @State private var unlinking: Account?
+    /// One tab per subject, so no tab needs scrolling to find a setting.
+    enum Tab: String, CaseIterable, Identifiable {
+        case app = "App"
+        case numbers = "Numbers"
+        case claude = "Claude"
+        case sending = "Sending"
+        case remote = "Remote"
+
+        var id: String { rawValue }
+    }
+    @State var tab: Tab = .app
+    @Namespace private var pill
+
+    /// The same bar as the panel's, so the window reads as part of the same app.
+    private var tabRow: some View {
+        HStack(spacing: 2) {
+            ForEach(Tab.allCases) { item in
+                Button { tab = item } label: {
+                    Text(item.rawValue)
+                        .font(.callout.weight(tab == item ? .semibold : .regular))
+                        .frame(maxWidth: .infinity, minHeight: 26)
+                        .contentShape(Rectangle())
+                        .background {
+                            if tab == item {
+                                RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.14)).matchedGeometryEffect(id: "pill", in: pill)
+                            }
+                        }
+                }
+                .buttonStyle(PressableButtonStyle())
+                .keyboardShortcut(KeyEquivalent(Character("\((Tab.allCases.firstIndex(of: item) ?? 0) + 1)")), modifiers: .command)
+                .accessibilityAddTraits(tab == item ? [.isButton, .isSelected] : .isButton)
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.07)))
+        .animatesChanges(of: tab)
+        .padding(.horizontal, 20)
+        .padding(.top, 14)
+        .padding(.bottom, 2)
+    }
 
     var body: some View {
-        Form {
+        VStack(spacing: 0) {
+            tabRow
+            switch tab {
+            case .sending:
+            Form {
             Section("Sending") {
                 Picker("When asked to send", selection: $model.settings.sendPolicy) {
                     Text("Ask me first").tag(SendPolicy.confirm)
@@ -821,12 +865,24 @@ struct SettingsView: View {
                     Text("Never send").tag(SendPolicy.never)
                 }
                 Stepper("Wait up to \(Int(model.settings.approvalTimeout)) s for my answer", value: $model.settings.approvalTimeout, in: 30...600, step: 30)
-                Toggle("Allow reactions, edits, deletions and marking as read", isOn: $model.settings.allowChanges)
+                Toggle(isOn: $model.settings.allowChanges) {
+                    Text("Let Claude change chats")
+                    Text("Reactions, edits, deletions, read marks, chat and group changes, and lookups on WhatsApp.")
+                }
+                Toggle(isOn: $model.settings.showTyping) {
+                    Text("Show “typing…” before a message goes out")
+                    // What it costs is said here, not in a tooltip: it changes what other people see of you.
+                    Text("The chat sees you typing for a few seconds, and you show as online meanwhile.")
+                }
             }
             Section("Files") {
                 TextField("Save files only into (folders, comma-separated)", text: list(\.writeDirectories))
                 TextField("Send files only from (folders, comma-separated)", text: list(\.attachDirectories))
             }
+            }
+            .formStyle(.grouped)
+            case .numbers:
+            Form {
             Section(model.accounts.count > 1 ? "Linked numbers" : "Linked phone") {
                 ForEach(model.accounts) { account in
                     let link = model.link(of: account.id)
@@ -874,6 +930,10 @@ struct SettingsView: View {
                 Text("Chats are stored on this Mac only, readable by your account. WhatsApp does not support other apps as linked devices: it can restrict accounts that use them.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            }
+            .formStyle(.grouped)
+            case .claude:
+            Form {
             Section("Claude") {
                 ClaudeRows(model: model)
                 LabeledContent("Server") { Text(model.serverPath).font(.caption.monospaced()).textSelection(.enabled) }
@@ -881,9 +941,19 @@ struct SettingsView: View {
                     Button("Copy Claude Code command") { model.copy(model.claudeCodeCommand) }
                     Button("Copy Claude app config") { model.copy(model.desktopConfig) }
                 }
+            }
+            }
+            .formStyle(.grouped)
+            case .remote:
+            Form {
+            RemoteSection(model: model)
+            }
+            .formStyle(.grouped)
+            case .app:
+            Form {
+            Section("App") {
                 Toggle("Open at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
             }
-            RemoteSection(model: model)
             Section("Updates") {
                 Toggle("Check for updates every day", isOn: $model.settings.checkForUpdates)
                     .disabled(!model.updater.isEnabled)
@@ -909,10 +979,11 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            }
+            .formStyle(.grouped)
+            }
         }
-        .formStyle(.grouped)
-        .frame(width: 540)
-        .frame(minHeight: 680)
+        .frame(width: 560, height: 520, alignment: .top)
         .onChange(of: model.settings) { model.save() }
     }
 
@@ -1058,13 +1129,23 @@ extension ApprovalRequest {
     var wording: Wording {
         switch (action, tool) {
         case (.connect, _): Wording(question: "Connect to your WhatsApp?", yes: "Allow", no: "Deny", toLabel: "Returns to", symbol: "link")
-        case (_, "delete_message"): Wording(question: "Delete this message?", yes: "Delete", no: "Don't Delete", symbol: "trash")
+        case (_, "delete_message"):
+            // The two deletions reach different people: the question says which one this is.
+            subject.hasPrefix("Delete a message for you")
+                ? Wording(question: "Delete this message for you?", yes: "Delete for Me", no: "Don't Delete", toLabel: "Chat", symbol: "trash")
+                : Wording(question: "Delete this message for everyone?", yes: "Delete", no: "Don't Delete", symbol: "trash")
         case (_, "create_group"): Wording(question: "Create this group?", yes: "Create", no: "Don't Create", toLabel: "With", symbol: "person.3")
         case (_, "update_group_members"):
             Wording(
                 question: subject.hasPrefix("Change the admins") ? "Change this group's admins?" : "Change this group's members?", yes: "Change",
                 no: "Don't Change", toLabel: "Group", symbol: "person.2.badge.gearshape")
         case (_, "rename_group"): Wording(question: "Rename this group?", yes: "Rename", no: "Don't Rename", toLabel: "Group", symbol: "pencil")
+        case (_, "update_group"):
+            Wording(question: "Change this group's settings?", yes: "Change", no: "Don't Change", toLabel: "Group", symbol: "gearshape")
+        case (_, "join_group"): Wording(question: "Join this group?", yes: "Join", no: "Don't Join", toLabel: "Group", symbol: "person.badge.plus")
+        case (_, "clear_chat"): Wording(question: "Empty this chat?", yes: "Empty", no: "Keep", toLabel: "Chat", symbol: "eraser")
+        case (_, "send_poll"): Wording(question: "Send this poll?", yes: "Send", no: "Don't Send", symbol: "chart.bar")
+        case (_, "send_contact"): Wording(question: "Send this contact card?", yes: "Send", no: "Don't Send", symbol: "person.crop.rectangle")
         case (_, "delete_chat"): Wording(question: "Delete this chat?", yes: "Delete", no: "Keep", toLabel: "Chat", symbol: "trash")
         case (_, "group_invite_link"):
             Wording(question: "Replace this group's link?", yes: "Replace", no: "Keep", toLabel: "Group", symbol: "link")

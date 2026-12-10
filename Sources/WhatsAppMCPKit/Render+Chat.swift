@@ -47,6 +47,9 @@ extension Render {
             ("deleted", message.isDeleted ? .bool(true) : nil),
             ("forwarded", message.isForwarded ? .bool(true) : nil),
             ("starred", message.isStarred ? .bool(true) : nil),
+            ("text_from", message.textSource.map { .string($0) }),
+            ("view_once", message.isViewOnce ? .bool(true) : nil),
+            ("disappears_at", message.expiresAt.map(date)),
             (
                 "reactions",
                 message.reactions.isEmpty

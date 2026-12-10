@@ -33,6 +33,8 @@ public enum WAEvent: Sendable {
     case contactsChanged
     /// What the phone changed besides messages: contact names, mute, pin, archive, read marks.
     case synced([SyncedChange], collection: String)
+    /// Someone is calling. The call is not answered here.
+    case call(IncomingCall)
 }
 
 /// A linked-device connection to WhatsApp.
@@ -305,7 +307,10 @@ public actor WAClient {
             case "message": await handleMessage(node)
             case "receipt": await handleReceipt(node)
             case "notification": await handleNotification(node)
-            case "call", "presence", "chatstate": if node.tag == "call" { await acknowledge(node) }
+            case "call":
+                await acknowledge(node)
+                if let call = Self.call(from: node) { emit(.call(call)) }
+            case "presence", "chatstate": break
             default: break
             }
         } catch {

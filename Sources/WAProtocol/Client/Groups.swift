@@ -7,6 +7,21 @@ public struct GroupMemberResult: Sendable, Equatable {
     public var jid: JID
     /// Nil when it worked. 403: the person only accepts invitations; 409: already in the group; 404: not in it.
     public var error: Int?
+    /// For someone who only accepts invitations (403): what an invitation to them needs.
+    public var inviteCode: String?
+    public var inviteExpiration: Int?
+}
+
+/// A setting of a group that its admins change.
+public enum GroupSetting: Sendable, Equatable {
+    /// Only admins send messages.
+    case announce(Bool)
+    /// Only admins change the name, picture and description.
+    case locked(Bool)
+    /// New members wait for an admin's approval.
+    case approval(Bool)
+    /// Only admins add members.
+    case adminsAdd(Bool)
 }
 
 extension WAClient {
@@ -70,7 +85,10 @@ extension WAClient {
         (reply.child(change.rawValue)?.children(tagged: "participant") ?? []).compactMap { node in
             guard let jid = node.jid("jid") else { return nil }
             let code = node.int("error")
-            return GroupMemberResult(jid: node.jid("phone_number") ?? jid, error: code == 200 ? nil : code)
+            let request = node.child("add_request")
+            return GroupMemberResult(
+                jid: node.jid("phone_number") ?? jid, error: code == 200 ? nil : code, inviteCode: request?.string("code"),
+                inviteExpiration: request?.int("expiration"))
         }
     }
 
@@ -78,6 +96,80 @@ extension WAClient {
         guard isConnected else { throw WAError("not connected to WhatsApp") }
         _ = try await groupIQ(to: group.nonAD, Node("subject", [:], Data(name.utf8)))
         groupCache[group.nonAD] = nil
+    }
+
+    /// The code of an invitation link, whichever way it was written.
+    public static func inviteCode(_ link: String) -> String? {
+        var code = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["https://chat.whatsapp.com/", "http://chat.whatsapp.com/", "chat.whatsapp.com/"] where code.lowercased().hasPrefix(prefix) {
+            code = String(code.dropFirst(prefix.count))
+        }
+        code = String(code.prefix { $0 != "?" && $0 != "/" && $0 != "#" })
+        let allowed = code.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+        return allowed && (16...32).contains(code.count) ? code : nil
+    }
+
+    /// What an invitation link leads to, without joining.
+    public func group(fromInvite code: String) async throws -> GroupInfo {
+        guard isConnected else { throw WAError("not connected to WhatsApp") }
+        let reply = try await sendIQ(namespace: "w:g2", type: "get", to: .groupServerJID, content: [Node("invite", ["code": .string(code)])])
+        guard let node = reply.child("group"), let group = Self.group(from: node) else { throw WAError("WhatsApp did not say which group that link is for") }
+        return group
+    }
+
+    /// Joins the group of an invitation link. `pending`: an admin has to approve first.
+    public func joinGroup(invite code: String) async throws -> (group: JID, pending: Bool) {
+        guard isConnected else { throw WAError("not connected to WhatsApp") }
+        let reply = try await groupIQ(to: .groupServerJID, Node("invite", ["code": .string(code)]))
+        if let jid = reply.child("membership_approval_request")?.jid("jid") { return (jid.nonAD, true) }
+        guard let jid = reply.child("group")?.jid("jid") else { throw WAError("WhatsApp did not say which group was joined") }
+        return (jid.nonAD, false)
+    }
+
+    /// Replaces the group's description; an empty text removes it.
+    public func setGroupDescription(_ group: JID, _ text: String) async throws {
+        guard isConnected else { throw WAError("not connected to WhatsApp") }
+        let previous = try await groupInfo(group.nonAD, cached: false).topicID
+        var attrs: [String: Node.Attr] = ["id": .string(newMessageID())]
+        if let previous, !previous.isEmpty { attrs["prev"] = .string(previous) }
+        let node: Node
+        if text.isEmpty {
+            attrs["delete"] = "true"
+            node = Node("description", attrs)
+        } else {
+            node = Node("description", attrs, [Node("body", [:], Data(text.utf8))])
+        }
+        _ = try await groupIQ(to: group.nonAD, node)
+        groupCache[group.nonAD] = nil
+    }
+
+    public func setGroupSetting(_ group: JID, _ setting: GroupSetting) async throws {
+        guard isConnected else { throw WAError("not connected to WhatsApp") }
+        let node: Node
+        switch setting {
+        case .announce(let on): node = Node(on ? "announcement" : "not_announcement")
+        case .locked(let on): node = Node(on ? "locked" : "unlocked")
+        case .approval(let on): node = Node("membership_approval_mode", [:], [Node("group_join", ["state": on ? "on" : "off"])])
+        case .adminsAdd(let on): node = Node("member_add_mode", [:], Data((on ? "admin_add" : "all_member_add").utf8))
+        }
+        _ = try await groupIQ(to: group.nonAD, node)
+        groupCache[group.nonAD] = nil
+    }
+
+    /// The groups of a community, those this account has not joined included.
+    public func communityGroups(_ community: JID) async throws -> [(jid: JID, name: String, isAnnouncements: Bool)] {
+        guard isConnected else { throw WAError("not connected to WhatsApp") }
+        let reply = try await sendIQ(namespace: "w:g2", type: "get", to: community.nonAD, content: [Node("sub_groups")])
+        return Self.communityGroups(in: reply)
+    }
+
+    static func communityGroups(in reply: Node) -> [(jid: JID, name: String, isAnnouncements: Bool)] {
+        (reply.child("sub_groups")?.children(tagged: "group") ?? []).compactMap { node in
+            guard let id = node.string("id") else { return nil }
+            let jid = id.contains("@") ? JID(id) : JID(user: id, server: JID.groupServer)
+            guard let jid, jid.isGroup else { return nil }
+            return (jid, node.string("subject") ?? "", node.child("default_sub_group") != nil)
+        }
     }
 
     public func leaveGroup(_ group: JID) async throws {

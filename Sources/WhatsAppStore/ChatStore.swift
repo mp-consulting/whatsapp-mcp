@@ -65,6 +65,24 @@ public final class ChatStore: @unchecked Sendable {
             CREATE TABLE IF NOT EXISTS reactions(
                 chat TEXT NOT NULL, message_id TEXT NOT NULL, sender TEXT NOT NULL, emoji TEXT NOT NULL, ts INTEGER,
                 PRIMARY KEY(chat, message_id, sender)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS chat_settings(jid TEXT PRIMARY KEY, ephemeral INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS message_flags(
+                chat TEXT NOT NULL, id TEXT NOT NULL, view_once INTEGER NOT NULL DEFAULT 0, expires_at INTEGER,
+                PRIMARY KEY(chat, id)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS group_links(
+                jid TEXT PRIMARY KEY, community TEXT, is_community INTEGER NOT NULL DEFAULT 0, announcements INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS calls(
+                id TEXT PRIMARY KEY, chat TEXT NOT NULL, ts INTEGER NOT NULL, video INTEGER NOT NULL DEFAULT 0, group_jid TEXT) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS media_texts(
+                chat TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, language TEXT, text TEXT NOT NULL,
+                PRIMARY KEY(chat, id)) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS message_flags_expiry ON message_flags(expires_at) WHERE expires_at IS NOT NULL;
+            CREATE TABLE IF NOT EXISTS polls(
+                chat TEXT NOT NULL, id TEXT NOT NULL, secret BLOB, selectable INTEGER NOT NULL DEFAULT 0, options TEXT NOT NULL,
+                PRIMARY KEY(chat, id)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS poll_votes(
+                chat TEXT NOT NULL, poll_id TEXT NOT NULL, voter TEXT NOT NULL, options TEXT NOT NULL, ts INTEGER,
+                PRIMARY KEY(chat, poll_id, voter)) WITHOUT ROWID;
             CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
                 text, file_name, content='messages', content_rowid='rowid', tokenize='unicode61 remove_diacritics 2');
             CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
@@ -195,6 +213,7 @@ extension ChatStore.Writer {
             "DELETE FROM reactions WHERE chat = ?1 AND message_id IN (SELECT id FROM messages WHERE chat = ?1 AND ts <= ?2)",
             [.text(jid), ChatStore.seconds(date)])
         try db.run("DELETE FROM messages WHERE chat = ?1 AND ts <= ?2", [.text(jid), ChatStore.seconds(date)])
+        try dropOrphanPolls(jid)
         var left = 0
         try db.query("SELECT count(*) FROM messages WHERE chat = ?", [.text(jid)]) { left = Int($0.int(0)) }
         guard left == 0 else { return files }
@@ -207,6 +226,147 @@ extension ChatStore.Writer {
             try db.run("DELETE FROM groups WHERE jid = ?", [.text(jid)])
         }
         return files
+    }
+
+    /// A poll's options and the secret its votes are read with.
+    public func savePoll(chat: String, id: String, secret: Data?, selectable: Int, options: [String]) throws {
+        let list = String(decoding: (try? JSONEncoder().encode(options)) ?? Data("[]".utf8), as: UTF8.self)
+        try db.run(
+            "INSERT INTO polls(chat, id, secret, selectable, options) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(chat, id) DO UPDATE SET secret = COALESCE(?3, secret)",
+            [.text(chat), .text(id), secret.map { .blob($0) } ?? .null, .int(Int64(selectable)), .text(list)])
+    }
+
+    /// What reading a vote needs: the poll's secret, its options, who made it.
+    public func pollSecret(chat: String, id: String) throws -> (secret: Data, options: [String], creator: String, fromMe: Bool)? {
+        var found: (Data, [String], String, Bool)?
+        try db.query(
+            "SELECT p.secret, p.options, m.sender, m.from_me FROM polls p JOIN messages m ON m.chat = p.chat AND m.id = p.id WHERE p.chat = ? AND p.id = ? AND p.secret IS NOT NULL",
+            [.text(chat), .text(id)]
+        ) { row in
+            let options = (try? JSONDecoder().decode([String].self, from: Data(row.string(1).utf8))) ?? []
+            if let secret = row.data(0) { found = (secret, options, row.string(2), row.int(3) != 0) }
+        }
+        return found.map { (secret: $0.0, options: $0.1, creator: $0.2, fromMe: $0.3) }
+    }
+
+    /// One person's vote: the options they now pick (none: they took their vote back). An older vote does not replace a newer one.
+    public func saveVote(chat: String, pollID: String, voter: String, options: [String], date: Date) throws {
+        let list = String(decoding: (try? JSONEncoder().encode(options)) ?? Data("[]".utf8), as: UTF8.self)
+        try db.run(
+            """
+            INSERT INTO poll_votes(chat, poll_id, voter, options, ts) VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(chat, poll_id, voter) DO UPDATE SET options = ?4, ts = ?5 WHERE ts IS NULL OR ts <= ?5
+            """, [.text(chat), .text(pollID), .text(voter), .text(list), ChatStore.seconds(date)])
+    }
+
+    /// What was heard in a recording or read in a picture (`kind`: transcript, image, pdf). It is added to the message's
+    /// text, after its caption, so that searching finds it.
+    /// `replace`: heard again in another language, the earlier text gives way.
+    public func saveMediaText(chat: String, id: String, kind: String, language: String?, text: String, replace: Bool = false) throws {
+        var caption: String?
+        var earlier: String?
+        try db.query("SELECT text FROM media_texts WHERE chat = ? AND id = ?", [.text(chat), .text(id)]) { earlier = $0.string(0) }
+        guard earlier == nil || replace else { return }
+        try db.query("SELECT text FROM messages WHERE chat = ? AND id = ?", [.text(chat), .text(id)]) { caption = $0.optionalString(0) }
+        if let earlier {
+            // Take the earlier text off the end of the message's text, leaving its caption.
+            if !earlier.isEmpty, let whole = caption, whole.hasSuffix(earlier) {
+                let kept = String(whole.dropLast(earlier.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                caption = kept.isEmpty ? nil : kept
+                try db.run("UPDATE messages SET text = ? WHERE chat = ? AND id = ?", [ChatStore.text(caption), .text(chat), .text(id)])
+            }
+            try db.run("DELETE FROM media_texts WHERE chat = ? AND id = ?", [.text(chat), .text(id)])
+        }
+        try db.run(
+            "INSERT INTO media_texts(chat, id, kind, language, text) VALUES (?, ?, ?, ?, ?)",
+            [.text(chat), .text(id), .text(kind), ChatStore.text(language), .text(text)])
+        guard !text.isEmpty else { return }
+        let whole = [caption, text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        try db.run("UPDATE messages SET text = ? WHERE chat = ? AND id = ?", [.text(whole), .text(chat), .text(id)])
+    }
+
+    /// Where a group stands in a community: the community itself, one of its groups, or neither.
+    public func setGroupLink(_ jid: String, community: String?, isCommunity: Bool, isAnnouncements: Bool) throws {
+        guard community != nil || isCommunity else {
+            try db.run("DELETE FROM group_links WHERE jid = ?", [.text(jid)])
+            return
+        }
+        try db.run(
+            "INSERT OR REPLACE INTO group_links(jid, community, is_community, announcements) VALUES (?, ?, ?, ?)",
+            [.text(jid), ChatStore.text(community), .int(isCommunity ? 1 : 0), .int(isAnnouncements ? 1 : 0)])
+    }
+
+    /// A call that rang. Only the latest few hundred are kept.
+    public func saveCall(id: String, chat: String, date: Date, video: Bool, group: String?) throws {
+        try db.run(
+            "INSERT OR IGNORE INTO calls(id, chat, ts, video, group_jid) VALUES (?, ?, ?, ?, ?)",
+            [.text(id), .text(chat), ChatStore.seconds(date), .int(video ? 1 : 0), ChatStore.text(group)])
+        try db.run("DELETE FROM calls WHERE id NOT IN (SELECT id FROM calls ORDER BY ts DESC LIMIT 500)")
+    }
+
+    /// The chat's timer for disappearing messages, in seconds (0: off).
+    public func setEphemeral(_ jid: String, seconds: Int) throws {
+        try db.run(
+            "INSERT INTO chat_settings(jid, ephemeral) VALUES (?1, ?2) ON CONFLICT(jid) DO UPDATE SET ephemeral = ?2", [.text(jid), .int(Int64(max(0, seconds)))])
+    }
+
+    /// Deletes the messages whose timer ran out. Returns their downloaded files.
+    @discardableResult
+    public func purgeExpired(now: Date = Date()) throws -> [String] {
+        let which = "(chat, id) IN (SELECT chat, id FROM message_flags WHERE expires_at IS NOT NULL AND expires_at <= ?1)"
+        let values: [SQLValue] = [ChatStore.seconds(now)]
+        var files: [String] = []
+        var touched: Set<String> = []
+        try db.query("SELECT chat, local_path FROM messages WHERE \(which)", values) { row in
+            touched.insert(row.string(0))
+            if let path = row.optionalString(1) { files.append(path) }
+        }
+        guard !touched.isEmpty else {
+            try db.run("DELETE FROM message_flags WHERE expires_at IS NOT NULL AND expires_at <= ?1", values)
+            return []
+        }
+        try db.run("DELETE FROM reactions WHERE (chat, message_id) IN (SELECT chat, id FROM message_flags WHERE expires_at IS NOT NULL AND expires_at <= ?1)", values)
+        try db.run("DELETE FROM messages WHERE \(which)", values)
+        try db.run("DELETE FROM message_flags WHERE expires_at IS NOT NULL AND expires_at <= ?1", values)
+        for chat in touched { try dropOrphanPolls(chat) }
+        return files
+    }
+
+    /// Polls, votes and flags whose message is gone.
+    func dropOrphanPolls(_ chat: String) throws {
+        try db.run("DELETE FROM media_texts WHERE chat = ?1 AND id NOT IN (SELECT id FROM messages WHERE chat = ?1)", [.text(chat)])
+        try db.run("DELETE FROM message_flags WHERE chat = ?1 AND id NOT IN (SELECT id FROM messages WHERE chat = ?1)", [.text(chat)])
+        try db.run("DELETE FROM polls WHERE chat = ?1 AND id NOT IN (SELECT id FROM messages WHERE chat = ?1)", [.text(chat)])
+        try db.run("DELETE FROM poll_votes WHERE chat = ?1 AND poll_id NOT IN (SELECT id FROM messages WHERE chat = ?1)", [.text(chat)])
+    }
+
+    /// A chat emptied on the phone: its messages up to `date` go, the chat stays. Returns the downloaded files of what went.
+    @discardableResult
+    public func clearChat(_ jid: String, through date: Date, keepStarred: Bool = false) throws -> [String] {
+        let which = "chat = ?1 AND ts <= ?2" + (keepStarred ? " AND starred = 0" : "")
+        let values: [SQLValue] = [.text(jid), ChatStore.seconds(date)]
+        var files: [String] = []
+        try db.query("SELECT local_path FROM messages WHERE \(which) AND local_path IS NOT NULL", values) { files.append($0.string(0)) }
+        try db.run("DELETE FROM reactions WHERE chat = ?1 AND message_id IN (SELECT id FROM messages WHERE \(which))", values)
+        try db.run("DELETE FROM messages WHERE \(which)", values)
+        try db.run("UPDATE chats SET unread = 0 WHERE jid = ?1 AND (last_message_at IS NULL OR last_message_at <= ?2)", values)
+        try dropOrphanPolls(jid)
+        return files
+    }
+
+    /// One message deleted on this account only. Returns its downloaded file, if any.
+    @discardableResult
+    public func deleteMessage(chat: String, id: String) throws -> [String] {
+        var files: [String] = []
+        try db.query("SELECT local_path FROM messages WHERE chat = ? AND id = ? AND local_path IS NOT NULL", [.text(chat), .text(id)]) { files.append($0.string(0)) }
+        try db.run("DELETE FROM reactions WHERE chat = ? AND message_id = ?", [.text(chat), .text(id)])
+        try db.run("DELETE FROM messages WHERE chat = ? AND id = ?", [.text(chat), .text(id)])
+        try dropOrphanPolls(chat)
+        return files
+    }
+
+    public func setStarred(chat: String, id: String, _ starred: Bool) throws {
+        try db.run("UPDATE messages SET starred = ? WHERE chat = ? AND id = ?", [.int(starred ? 1 : 0), .text(chat), .text(id)])
     }
 
     /// Changes flags of a chat that exists; unlike ``upsertChat`` it never makes one.
@@ -284,6 +444,11 @@ extension ChatStore.Writer {
                 .int(attachment?.isVoiceNote == true ? 1 : 0), record.mediaReference.map { .blob($0) } ?? .null,
             ])
         let inserted = db.changes > 0
+        if inserted, record.isViewOnce || record.expiresAt != nil {
+            try db.run(
+                "INSERT OR REPLACE INTO message_flags(chat, id, view_once, expires_at) VALUES (?, ?, ?, ?)",
+                [.text(record.chat), .text(record.id), .int(record.isViewOnce ? 1 : 0), ChatStore.seconds(record.expiresAt)])
+        }
         if inserted {
             try upsertChat(record.chat, lastMessageAt: record.date)
             if live, !record.isFromMe {
@@ -376,6 +541,14 @@ extension ChatStore.Writer {
         try db.run("UPDATE messages SET sender = ? WHERE sender = ?", pair)
         try db.run("UPDATE OR IGNORE reactions SET chat = ? WHERE chat = ?", pair)
         try db.run("DELETE FROM reactions WHERE chat = ?", [.text(old)])
+        // What is kept beside the messages follows them: timers, flags, polls and their votes, extracted text, calls.
+        for (table, column) in [
+            ("message_flags", "chat"), ("polls", "chat"), ("poll_votes", "chat"), ("poll_votes", "voter"), ("media_texts", "chat"), ("chat_settings", "jid"),
+        ] {
+            try db.run("UPDATE OR IGNORE \(table) SET \(column) = ? WHERE \(column) = ?", pair)
+            try db.run("DELETE FROM \(table) WHERE \(column) = ?", [.text(old)])
+        }
+        try db.run("UPDATE calls SET chat = ? WHERE chat = ?", pair)
         try db.run("UPDATE OR IGNORE reactions SET sender = ? WHERE sender = ?", pair)
         try db.run("DELETE FROM reactions WHERE sender = ?", [.text(old)])
         try db.run("UPDATE OR IGNORE group_members SET member_jid = ? WHERE member_jid = ?", pair)

@@ -85,6 +85,8 @@ extension WAClient {
             throw WAError("cannot send to \(target)")
         }
         if includeIdentity, let account = device.account { content.append(Node("device-identity", [:], account)) }
+        // A poll's stanza says which kind it is: without it the server closes the connection.
+        if let kind = MessageContent.pollType(parsed) { content.append(Node("meta", ["polltype": .string(kind)])) }
 
         rememberSent(id: id, to: target, message: message)
         let ack = try await request(Node("message", attrs, content), id: id)

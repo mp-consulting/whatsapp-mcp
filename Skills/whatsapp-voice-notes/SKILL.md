@@ -1,6 +1,6 @@
 ---
 name: whatsapp-voice-notes
-description: List the voice notes received on WhatsApp and save them. Use when the user asks which voice messages they have, who sent them voice notes, to find a voice note from someone, or to save voice notes to a folder to listen to or transcribe elsewhere.
+description: List the voice notes received on WhatsApp, say what they say and save them. Use when the user asks which voice messages they have, who sent them voice notes, what a voice note says, to transcribe voice messages, or to save them to a folder.
 ---
 
 # Voice notes
@@ -13,12 +13,16 @@ description: List the voice notes received on WhatsApp and save them. Use when t
    there are in all.
 3. Give each one its context with `get_message` (`context`: 2): the text before or after a voice note often
    says what it is about, or shows that it was already answered.
-4. To keep them: `save_attachment` (`chat`, `id`, `destination`: a folder such as ~/Downloads). The file is
+4. To say what one says: `extract_text` (`chat`, `id`, and `language` such as `fr` or `pt-PT` when it is not in
+   the Mac's own language: guess it from the chat's other messages). It is transcribed on the Mac, and found by
+   `search_messages` afterwards. Transcribe the ones the user asked about, not every voice note of a chat.
+5. To keep them: `save_attachment` (`chat`, `id`, `destination`: a folder such as ~/Downloads). The file is
    fetched from WhatsApp when it is not on this Mac yet.
 
 ## Rules
 
-- This skill cannot listen to or transcribe a voice note. Say so plainly, and never describe what one says.
+- A transcript is a machine's hearing: quote it as such, and say when it looks wrong (names, numbers, mixed
+  languages). When `extract_text` fails (it needs macOS 26), say so and never guess what a voice note says.
 - WhatsApp removes media from its servers after a while: an old voice note that was never downloaded may be
   gone. Report which ones failed instead of retrying.
 - Save only where the user said, and only the ones they picked when there are many.

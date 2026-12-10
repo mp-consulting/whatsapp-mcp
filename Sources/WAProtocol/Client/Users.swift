@@ -12,12 +12,23 @@ public struct GroupInfo: Sendable {
     public var jid: JID
     public var name: String
     public var topic: String?
+    /// The id of the current description, which a new one must name.
+    public var topicID: String?
+    /// Only admins change the name, picture and description.
+    public var isLocked = false
+    /// New members wait for an admin's approval.
+    public var needsApproval = false
+    public var memberCount: Int?
     public var created: Date?
     public var owner: JID?
     /// `lid` when members are addressed by their hidden ids.
     public var addressingMode: String?
     public var isAnnounce = false
     public var isCommunity = false
+    /// The community this group belongs to.
+    public var community: JID?
+    /// The community's own announcement group.
+    public var isCommunityAnnouncements = false
     public var participants: [Participant]
 }
 
@@ -96,6 +107,32 @@ extension WAClient {
         return out
     }
 
+    /// Where a person's or a group's profile picture can be fetched. Nil when there is none, or it is not shown to this account.
+    public func profilePictureURL(_ jid: JID, preview: Bool = false) async throws -> URL? {
+        guard isConnected else { throw WAError("not connected to WhatsApp") }
+        var content: [Node] = []
+        let user = jid.nonAD
+        if user.isUser {
+            let holder = user.isLID ? user : ((try? store.lid(forPhone: user)) ?? nil) ?? user
+            if let token = try? store.privacyToken(user: holder) { content = [Node("tctoken", [:], token.token)] }
+        }
+        let picture = Node("picture", ["query": "url", "type": preview ? "preview" : "image"], content)
+        do {
+            let reply = try await sendIQ(namespace: "w:profile:picture", type: "get", target: user, content: [picture])
+            return Self.pictureURL(in: reply)
+        } catch let error as IQError where error.code == 404 || error.code == 401 {
+            return nil
+        }
+    }
+
+    /// Only an address on WhatsApp's own servers is followed.
+    static func pictureURL(in reply: Node) -> URL? {
+        guard let node = reply.child("picture"), node.int("status") != 204, let text = node.string("url"), let url = URL(string: text),
+            url.scheme == "https", let host = url.host?.lowercased(), host == "whatsapp.net" || host.hasSuffix(".whatsapp.net")
+        else { return nil }
+        return url
+    }
+
     /// Which of these phone numbers (digits, with country code) have WhatsApp, and under which address.
     public func isOnWhatsApp(_ phones: [String]) async throws -> [String: JID] {
         let jids = phones.map { JID(user: $0.hasPrefix("+") ? $0 : "+" + $0, server: JID.legacyUserServer) }
@@ -138,11 +175,17 @@ extension WAClient {
                         lid: child.jid("lid") ?? (jid.isLID ? jid : nil), isAdmin: child.string("type") != nil))
             case "description":
                 info.topic = child.child("body")?.bytes.map { String(decoding: $0, as: UTF8.self) }
+                info.topicID = child.string("id")
             case "announcement": info.isAnnounce = true
+            case "locked": info.isLocked = true
+            case "membership_approval_mode": info.needsApproval = child.child("group_join")?.string("state") == "on"
             case "parent": info.isCommunity = true
+            case "linked_parent": info.community = child.jid("jid")?.nonAD
+            case "default_sub_group": info.isCommunityAnnouncements = true
             default: break
             }
         }
+        info.memberCount = node.int("size")
         return info
     }
 

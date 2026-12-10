@@ -34,6 +34,11 @@ public enum SyncedChange: Sendable, Equatable {
     case read(chat: JID, Bool, at: Date)
     /// The chat was deleted, with every message up to `through`.
     case deleted(chat: JID, through: Date)
+    /// The chat was emptied up to `through`; it stays in the list.
+    case cleared(chat: JID, through: Date, keepStarred: Bool)
+    case starred(chat: JID, id: String, Bool)
+    /// A message deleted on this account only.
+    case messageDeleted(chat: JID, id: String)
 }
 
 /// The newest message of a chat, which the phone checks a change against: it ignores an archive or a deletion that
@@ -59,6 +64,13 @@ public enum ChatStateChange: Sendable, Equatable {
     case pin(Bool)
     case archive(Bool, last: LastMessage?)
     case delete(last: LastMessage?)
+    /// Empties the chat and keeps it in the list.
+    case clear(last: LastMessage?)
+    /// Read, or unread again (the dot on the chat).
+    case read(Bool, last: LastMessage?)
+    case star(Bool, message: LastMessage)
+    /// Deletes one message on this account only.
+    case deleteMessage(LastMessage)
 }
 
 /// One entry to write into a collection.
@@ -88,7 +100,29 @@ struct AppStateWrite {
         func pin(_ pinned: Bool) -> AppStateWrite {
             AppStateWrite(index: ["pin_v1", jid], version: 5, field: 5, action: ProtoWriter { $0.bool(1, pinned) }.data)
         }
+        /// How one message is named in an index: id, whether it is the account's own, and who wrote it in a group.
+        func message(_ kind: String, _ message: LastMessage) -> [String] {
+            let author = chat.isGroup && !message.isFromMe ? message.sender?.nonAD.description : nil
+            return [kind, jid, message.id, message.isFromMe ? "1" : "0", author ?? "0"]
+        }
         switch change {
+        case .clear(let last):
+            // "1": starred messages go too; "0": the files on the phone stay.
+            return ("regular_high", [AppStateWrite(index: ["clearChat", jid, "1", "0"], version: 6, field: 21, action: ProtoWriter { $0.message(1, range(last)) }.data)])
+        case .read(let read, let last):
+            let action = ProtoWriter {
+                $0.bool(1, read)
+                $0.message(2, range(last))
+            }
+            return ("regular_low", [AppStateWrite(index: ["markChatAsRead", jid], version: 3, field: 20, action: action.data)])
+        case .star(let starred, let target):
+            return ("regular_high", [AppStateWrite(index: message("star", target), version: 2, field: 2, action: ProtoWriter { $0.bool(1, starred) }.data)])
+        case .deleteMessage(let target):
+            let action = ProtoWriter {
+                $0.bool(1, false)
+                $0.int(2, Int(target.date.timeIntervalSince1970))
+            }
+            return ("regular_high", [AppStateWrite(index: message("deleteMessageForMe", target), version: 3, field: 18, action: action.data)])
         case .mute(let until):
             let end: Int? = until.map { $0 == .distantFuture ? -1 : Int($0.timeIntervalSince1970 * 1000) }
             let action = ProtoWriter {
@@ -385,6 +419,18 @@ struct AppStatePatchList {
                 let seconds = action.message(22)?.message(1)?.int(1) ?? (action.int(1) ?? 0) / 1000
                 guard seconds > 0 else { continue }
                 changes.append(.deleted(chat: jid, through: Date(timeIntervalSince1970: TimeInterval(seconds))))
+            case "clearChat":
+                guard isSet else { continue }
+                let seconds = action.message(21)?.message(1)?.int(1) ?? (action.int(1) ?? 0) / 1000
+                guard seconds > 0 else { continue }
+                let keep = opened.index.count > 2 && opened.index[2] == "0"
+                changes.append(.cleared(chat: jid, through: Date(timeIntervalSince1970: TimeInterval(seconds)), keepStarred: keep))
+            case "star":
+                guard opened.index.count >= 3 else { continue }
+                changes.append(.starred(chat: jid, id: opened.index[2], isSet && action.message(2)?.bool(1) == true))
+            case "deleteMessageForMe":
+                guard isSet, opened.index.count >= 3 else { continue }
+                changes.append(.messageDeleted(chat: jid, id: opened.index[2]))
             case "markChatAsRead":
                 // The value's own timestamp (1, milliseconds) says when: an old mark must not hide newer messages.
                 guard isSet, let mark = action.message(20), let at = action.int(1) else { continue }

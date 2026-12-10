@@ -33,9 +33,23 @@ final class FakeMessenger: Messenger, @unchecked Sendable {
         case "chat_state":
             var out: [String: Any] = ["chat": params["chat"] ?? ""]
             if let until = (params["mute_until"] as? NSNumber)?.doubleValue { out["muted"] = until != 0 }
-            for key in ["archived", "pinned"] { if let value = params[key] as? Bool { out[key] = value } }
+            for key in ["archived", "pinned", "read"] { if let value = params[key] as? Bool { out[key] = value } }
             return out
         case "delete_chat": return ["chat": params["chat"] ?? "", "deleted": true]
+        case "group_from_link": return ["group": "120363020000000077@g.us", "name": "Voisins", "members": 12, "needs_approval": true]
+        case "join_group": return ["group": "120363020000000077@g.us", "pending": true]
+        case "group_settings":
+            var out = params
+            out["group"] = params["group"] ?? ""
+            return out
+        case "media_text": return ["chat": params["chat"] ?? "", "id": params["id"] ?? "", "kind": "transcript", "language": params["language"] ?? "fr-FR", "text": "On se retrouve samedi."]
+        case "profile": return params["picture"] as? Bool == false ? ["about": "Disponible"] : ["about": "Disponible", "picture": "/tmp/profiles/x.jpg"]
+        case "channels": return ["channels": [["channel": "120363000000000009@newsletter", "name": "Mairie de Lyon", "followers": 1200], ["channel": "120363000000000010@newsletter", "name": "Météo"]]]
+        case "channel_messages": return ["messages": [["id": "A", "at": 1_780_000_000.0, "kind": "text", "text": "Marché samedi", "views": 40]]]
+        case "community_groups": return ["groups": [["group": "120363020000000001@g.us", "name": "Annonces", "announcements": true, "joined": true], ["group": "120363020000000002@g.us", "name": "Jardin"]]]
+        case "clear_chat": return ["chat": params["chat"] ?? "", "cleared": true]
+        case "message_state": return ["chat": params["chat"] ?? "", "id": params["id"] ?? ""]
+        case "chat_state_read": return [:]
         case "group_invite": return ["group": params["group"] ?? "", "link": "https://chat.whatsapp.com/" + (params["reset"] as? Bool == true ? "NEWCODE" : "OLDCODE")]
         case "group_members":
             let members = params["members"] as? [String] ?? []
@@ -79,7 +93,7 @@ final class FakeMessenger: Messenger, @unchecked Sendable {
     @Test func toolNamesAreUniqueAndDescribed() {
         let names = toolbox.definitions.map(\.tool.name)
         #expect(Set(names).count == names.count)
-        #expect(names.count == 29)
+        #expect(names.count == 43)
         for definition in toolbox.definitions { #expect((definition.tool.description ?? "").count > 30) }
         let readOnly = WhatsAppToolbox(storeProvider: { [store] _ in store }, accounts: { [Account(id: "default", label: "Main")] }, messenger: messenger,
             settings: SettingsProvider(url: URL(fileURLWithPath: NSTemporaryDirectory() + "whatsapp-ro-\(UUID().uuidString).json")), activity: nil, readOnly: true)
@@ -268,6 +282,24 @@ final class FakeMessenger: Messenger, @unchecked Sendable {
         #expect(await error("update_chat", ["chat": .string(DemoData.lea), "archived": true, "pinned": true]).contains("both archived and pinned"))
         #expect(messenger.calls.count == before)
 
+        let unread = try await call("update_chat", ["chat": .string(DemoData.lea), "unread": true])
+        #expect(unread["unread"] as? Bool == true)
+        #expect(messenger.calls.last?.params["read"] as? Bool == false)
+
+        let anyMessage = try #require(try store.messages({ var q = MessageQuery(); q.chat = DemoData.lea; q.fromMe = false; q.limit = 1; return q }()).first)
+        let star = try await call("star_message", ["id": .string(anyMessage.id), "chat": .string(DemoData.lea)])
+        #expect(star["starred"] as? Bool == true)
+        #expect(messenger.calls.last?.method == "message_state")
+        #expect(messenger.calls.last?.params["starred"] as? Bool == true)
+        // Someone else's message: only for me.
+        #expect(await error("delete_message", ["id": .string(anyMessage.id), "chat": .string(DemoData.lea)]).contains("for: me"))
+        let forMe = try await call("delete_message", ["id": .string(anyMessage.id), "chat": .string(DemoData.lea), "for": "me"])
+        #expect(forMe["for"] as? String == "me")
+        #expect(messenger.calls.last?.params["delete"] as? Bool == true)
+        let cleared = try await call("clear_chat", ["chat": .string(DemoData.family)])
+        #expect(cleared["cleared"] as? Bool == true)
+        #expect(messenger.calls.last?.method == "clear_chat")
+
         let deleted = try await call("delete_chat", ["chat": .string(DemoData.lea)])
         #expect(deleted["deleted"] as? Bool == true)
         sent = try #require(messenger.calls.last)
@@ -276,6 +308,112 @@ final class FakeMessenger: Messenger, @unchecked Sendable {
         #expect(sent.params["check"] == nil)
         // Not on part of a name.
         #expect(await error("delete_chat", ["chat": "Léa Fontai"]).contains("exactly"))
+    }
+
+    @Test func groupsAreJoinedByLinkAndTheirSettingsChanged() async throws {
+        let seen = try await call("join_group", ["link": "https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQrStUv", "preview": true])
+        #expect(seen["name"] as? String == "Voisins")
+        #expect(seen["members"] as? Int == 12)
+        #expect(seen["joined"] == nil)
+        #expect(messenger.calls.last?.method == "group_from_link")
+        let asked = try await call("join_group", ["link": "https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQrStUv"])
+        #expect(asked["pending_approval"] as? Bool == true)
+        #expect(asked["joined"] == nil)
+        #expect(messenger.calls.last?.method == "join_group")
+
+        let changed = try await call("update_group", ["group": .string(DemoData.family), "description": " Dimanche chez mamie ", "admins_only_messages": true])
+        #expect(changed["description"] as? String == "Dimanche chez mamie")
+        #expect(changed["admins_only_messages"] as? Bool == true)
+        #expect(changed["admins_only_add"] == nil)
+        #expect(messenger.calls.last?.method == "group_settings")
+        #expect(await error("update_group", ["group": .string(DemoData.family)]).contains("Say what to change"))
+        #expect(await error("update_group", ["group": .string(DemoData.lea), "description": "x"]).contains("not a group"))
+
+        _ = try await call("update_group_members", ["group": .string(DemoData.family), "add": ["+44 20 7946 0000"], "invite": true])
+        #expect(messenger.calls.last?.params["invite"] as? Bool == true)
+    }
+
+    @Test func aVoiceNoteIsTranscribedOnRequest() async throws {
+        let voice = try #require(try store.messages({ var q = MessageQuery(); q.kinds = ["voice"]; q.limit = 1; return q }()).first)
+        let heard = try await call("extract_text", ["id": .string(voice.id), "chat": .string(voice.chat), "language": "fr"])
+        #expect(heard["kind"] as? String == "transcript")
+        #expect(heard["text"] as? String == "On se retrouve samedi.")
+        #expect(messenger.calls.last?.method == "media_text")
+        #expect(messenger.calls.last?.params["language"] as? String == "fr")
+        let text = try #require(try store.messages({ var q = MessageQuery(); q.kinds = ["text"]; q.limit = 1; return q }()).first)
+        #expect(await error("extract_text", ["id": .string(text.id), "chat": .string(text.chat)]).contains("no file"))
+    }
+
+    @Test func aProfileIsLookedUp() async throws {
+        let profile = try await call("get_profile", ["who": "Léa Fontaine"])
+        #expect(profile["about"] as? String == "Disponible")
+        #expect(profile["picture"] as? String == "/tmp/profiles/x.jpg")
+        #expect(messenger.calls.last?.params["chat"] as? String == DemoData.lea)
+        let plain = try await call("get_profile", ["who": .string(DemoData.lea), "picture": false])
+        #expect(plain["picture"] == nil)
+    }
+
+    @Test func channelsStatusAndCallsAreRead() async throws {
+        let channels = try await call("list_channels", [:])
+        #expect((channels["channels"] as? [[String: Any]])?.count == 2)
+        let posts = try await call("read_channel", ["channel": "mairie"])
+        #expect(posts["name"] as? String == "Mairie de Lyon")
+        #expect(((posts["posts"] as? [[String: Any]])?.first)?["text"] as? String == "Marché samedi")
+        #expect(messenger.calls.last?.params["channel"] as? String == "120363000000000009@newsletter")
+        #expect(await error("read_channel", ["channel": "inconnu"]).contains("No followed channel"))
+
+        #expect(((try await call("list_status", [:]))["updates"] as? [Any])?.isEmpty == true)
+        #expect(((try await call("list_calls", [:]))["calls"] as? [Any])?.isEmpty == true)
+    }
+
+    @Test func aCommunitysGroupsAreListed() async throws {
+        let listed = try await call("list_community_groups", ["community": .string(DemoData.family)])
+        let groups = try #require(listed["groups"] as? [[String: Any]])
+        #expect(groups.map { $0["name"] as? String } == ["Annonces", "Jardin"])
+        #expect(groups[0]["joined"] as? Bool == true)
+        #expect(groups[1]["joined"] == nil)
+        #expect(await error("list_community_groups", ["community": .string(DemoData.lea)]).contains("not a community"))
+    }
+
+    @Test func aContactCardCarriesTheNameAndTheNumber() async throws {
+        let sent = try await call("send_contact", ["to": .string(DemoData.family), "contact": "Léa Fontaine"])
+        #expect(sent["sent"] as? Bool == true)
+        let request = try #require(messenger.calls.last)
+        #expect(request.method == "send_contact")
+        #expect(request.params["name"] as? String == "Léa Fontaine")
+        #expect(request.params["phones"] as? [String] == ["33655500101"])
+        _ = try await call("send_contact", ["to": .string(DemoData.family), "contact": "+44 20 7946 0000", "name": "Plombier"])
+        #expect(messenger.calls.last?.params["name"] as? String == "Plombier")
+        #expect(messenger.calls.last?.params["phones"] as? [String] == ["442079460000"])
+        #expect(await error("send_contact", ["to": .string(DemoData.lea), "contact": .string(DemoData.family)]).contains("phone number"))
+    }
+
+    @Test func pollsAreSentAndTheirVotesRead() async throws {
+        let sent = try await call("send_poll", ["to": .string(DemoData.family), "question": "Samedi ou dimanche ?", "options": ["Samedi", "Dimanche"]])
+        #expect(sent["sent"] as? Bool == true)
+        let request = try #require(messenger.calls.last)
+        #expect(request.method == "send_poll")
+        #expect(request.params["options"] as? [String] == ["Samedi", "Dimanche"])
+        #expect(request.params["multiple"] as? Bool == false)
+        #expect(await error("send_poll", ["to": .string(DemoData.family), "question": "Q", "options": ["A"]]).contains("2 to 12"))
+        #expect(await error("send_poll", ["to": .string(DemoData.family), "question": "Q", "options": ["A", "A "]]).contains("different"))
+
+        try store.write { db in
+            try db.saveMessage(
+                MessageRecord(chat: DemoData.family, id: "POLL1", sender: DemoData.lea, isFromMe: false, date: Date(), kind: "poll", text: "Samedi ou dimanche ?\n• Samedi\n• Dimanche"),
+                live: true)
+            try db.savePoll(chat: DemoData.family, id: "POLL1", secret: Data(repeating: 1, count: 32), selectable: 1, options: ["Samedi", "Dimanche"])
+            try db.saveVote(chat: DemoData.family, pollID: "POLL1", voter: DemoData.lea, options: ["Dimanche"], date: Date())
+        }
+        let poll = try await call("get_poll", ["id": "POLL1"])
+        #expect(poll["question"] as? String == "Samedi ou dimanche ?")
+        #expect(poll["voters"] as? Int == 1)
+        let options = try #require(poll["options"] as? [[String: Any]])
+        #expect(options.map { $0["votes"] as? Int } == [0, 1])
+        #expect(options[1]["voters"] as? [String] == ["Léa Fontaine"])
+        #expect(poll["votes_readable"] == nil)
+        let text = try #require(try store.messages({ var q = MessageQuery(); q.chat = DemoData.lea; q.kinds = ["text"]; q.limit = 1; return q }()).first)
+        #expect(await error("get_poll", ["id": .string(text.id), "chat": .string(DemoData.lea)]).contains("not a poll"))
     }
 
     @Test func groupChangesFollowTheSendPolicy() async throws {
@@ -294,6 +432,8 @@ final class FakeMessenger: Messenger, @unchecked Sendable {
             ("update_group_members", ["group": .string(DemoData.family), "promote": [.string(DemoData.marc)]]),
             ("group_invite_link", ["group": .string(DemoData.family), "reset": true]),
             ("delete_chat", ["chat": .string(DemoData.lea)]),
+            ("clear_chat", ["chat": .string(DemoData.lea)]),
+            ("update_group", ["group": .string(DemoData.family), "description": "x"]),
         ] {
             let result = await strict.call(tool, arguments: arguments)
             #expect(result.isError == true)

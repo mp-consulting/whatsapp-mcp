@@ -211,6 +211,8 @@ public final class WhatsAppToolbox: @unchecked Sendable {
     /// Calls the daemon off the cooperative pool (the call blocks on a socket).
     func daemon(_ method: String, _ params: [String: Any] = [:]) async throws -> [String: Any] {
         let messenger = self.messenger
+        var params = params
+        if method.hasPrefix("send_"), settings.current.showTyping { params["typing"] = true }
         let box = ParamsBox(params)
         let account = self.account
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<ResultBox, Error>) in
@@ -222,7 +224,7 @@ public final class WhatsAppToolbox: @unchecked Sendable {
 
     // MARK: Tool list
 
-    public var definitions: [ToolDefinition] { readTools + fileTools + sendTools + changeTools + groupTools + chatTools }
+    public var definitions: [ToolDefinition] { readTools + fileTools + sendTools + changeTools + groupTools + chatTools + pollTools + mediaTools + extraTools }
 
     static func addingAccount(to schema: Value) -> Value {
         guard case .object(var fields) = schema else { return schema }

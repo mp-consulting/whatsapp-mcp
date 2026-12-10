@@ -45,6 +45,13 @@ extension ChatStore {
                 WHERE r.chat = ? AND r.message_id = ? ORDER BY r.ts
                 """, [.text(out[index].chat), .text(out[index].id)]
             ) { Reaction(sender: $0.string(0), senderName: $0.optionalString(1) ?? ChatStore.fallbackName($0.string(0)), emoji: $0.string(2)) }
+            // A store written by an older daemon has no such table yet: the flags are then simply not set.
+            let values: [SQLValue] = [.text(out[index].chat), .text(out[index].id)]
+            try? db.query("SELECT view_once, expires_at FROM message_flags WHERE chat = ? AND id = ?", values) { row in
+                out[index].isViewOnce = row.int(0) != 0
+                out[index].expiresAt = ChatStore.date(row, 1)
+            }
+            try? db.query("SELECT kind FROM media_texts WHERE chat = ? AND id = ?", values) { out[index].textSource = $0.string(0) }
         }
         return out
     }
@@ -85,6 +92,9 @@ extension ChatStore {
         if let chat = query.chat {
             conditions.append("m.chat = ?")
             bindings.append(.text(chat))
+        } else {
+            // Status updates are only read when asked for.
+            conditions.append("m.chat != 'status@broadcast'")
         }
         if let sender = query.sender {
             conditions.append("m.sender = ? AND m.from_me = 0")
@@ -149,6 +159,62 @@ extension ChatStore {
                 [.text(chat), stamp, .int(anchor.rowID), .int(Int64(after))], ChatStore.message)
             return try withReactions(earlier.reversed() + [anchor] + later)
         }
+    }
+
+    /// What this Mac heard or read in a message's file, when it was asked to.
+    public func mediaText(chat: String, id: String) throws -> (kind: String, language: String?, text: String)? {
+        try locked {
+            try db.first("SELECT kind, language, text FROM media_texts WHERE chat = ? AND id = ?", [.text(chat), .text(id)]) {
+                (kind: $0.string(0), language: $0.optionalString(1), text: $0.string(2))
+            }
+        }
+    }
+
+    /// The calls that rang, newest first.
+    public func calls(limit: Int = 50) throws -> [CallRecord] {
+        let found: [CallRecord] = try locked {
+            guard (try? db.first("SELECT 1 FROM sqlite_master WHERE name = 'calls'", [], { _ in true })) == true else { return [] }
+            return try db.all("SELECT id, chat, ts, video, group_jid FROM calls ORDER BY ts DESC LIMIT ?", [.int(Int64(limit))]) {
+                CallRecord(
+                    id: $0.string(0), chat: $0.string(1), name: "", date: ChatStore.date($0, 2) ?? Date(timeIntervalSince1970: 0), isVideo: $0.int(3) != 0,
+                    group: $0.optionalString(4))
+            }
+        }
+        return found.map { call in
+            var call = call
+            call.name = contactName(call.chat)
+            return call
+        }
+    }
+
+    /// The chat's timer for disappearing messages, in seconds (0: off).
+    public func ephemeral(_ jid: String) -> Int {
+        locked { ((try? db.first("SELECT ephemeral FROM chat_settings WHERE jid = ?", [.text(jid)]) { Int($0.int(0)) }) ?? nil) ?? 0 }
+    }
+
+    public func poll(chat: String, id: String) throws -> Poll? {
+        guard let message = try message(chat: chat, id: id), message.kind == "poll" else { return nil }
+        var names: [String] = []
+        var selectable = 0
+        var readable = false
+        var voters: [String: [String]] = [:]
+        // A store written by an older daemon has no such tables yet: the poll is then read from its text alone.
+        locked {
+            try? db.query("SELECT options, selectable, secret IS NOT NULL FROM polls WHERE chat = ? AND id = ?", [.text(chat), .text(id)]) { row in
+                names = (try? JSONDecoder().decode([String].self, from: Data(row.string(0).utf8))) ?? []
+                selectable = Int(row.int(1))
+                readable = row.int(2) != 0
+            }
+            try? db.query("SELECT voter, options FROM poll_votes WHERE chat = ? AND poll_id = ? ORDER BY ts", [.text(chat), .text(id)]) { row in
+                for option in (try? JSONDecoder().decode([String].self, from: Data(row.string(1).utf8))) ?? [] { voters[option, default: []].append(row.string(0)) }
+            }
+        }
+        let lines = (message.text ?? "").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        // A poll from before its options were kept apart: they are the lines of its text.
+        if names.isEmpty { names = lines.dropFirst().map { $0.hasPrefix("• ") ? String($0.dropFirst(2)) : $0 } }
+        return Poll(
+            chat: chat, id: id, question: lines.first ?? "", selectable: selectable, options: names.map { Poll.Option(name: $0, voters: voters[$0] ?? []) },
+            date: message.date, canReadVotes: readable)
     }
 
     /// What the daemon needs to fetch a message's file.
@@ -263,6 +329,14 @@ extension ChatStore {
                 WHERE gm.group_jid = ? ORDER BY gm.admin DESC, 2
                 """, [.text(jid)]
             ) { GroupMember(jid: $0.string(0), name: $0.optionalString(1) ?? ChatStore.fallbackName($0.string(0)), isAdmin: $0.int(2) != 0) }
+            try? db.query("SELECT community, is_community, announcements FROM group_links WHERE jid = ?", [.text(jid)]) { row in
+                group.community = row.optionalString(0)
+                group.isCommunity = row.int(1) != 0
+                group.isCommunityAnnouncements = row.int(2) != 0
+            }
+            if group.isCommunity {
+                try? db.query("SELECT jid FROM group_links WHERE community = ? ORDER BY announcements DESC, jid", [.text(jid)]) { group.communityGroups.append($0.string(0)) }
+            }
             return group
         }
     }
@@ -284,7 +358,7 @@ extension ChatStore {
 
     /// Messages per chat in a period, busiest first.
     public func activity(after: Date?, before: Date?, limit: Int) throws -> [(chat: Chat, received: Int, sent: Int)] {
-        var conditions = ["m.kind != 'system'"]
+        var conditions = ["m.kind != 'system'", "m.chat != 'status@broadcast'"]
         var bindings: [SQLValue] = []
         if let after {
             conditions.append("m.ts >= ?")

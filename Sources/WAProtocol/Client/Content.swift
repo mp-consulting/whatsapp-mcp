@@ -40,7 +40,7 @@ public struct MediaReference: Sendable, Codable, Equatable {
 /// What a message says, read out of its protobuf.
 public struct MessageContent: Sendable {
     public enum Kind: String, Sendable {
-        case text, image, video, audio, document, sticker, contact, location, poll, reaction, edit, revoke, system, unknown
+        case text, image, video, audio, document, sticker, contact, location, poll, pollVote, reaction, edit, revoke, system, unknown
     }
 
     public var kind: Kind = .unknown
@@ -62,6 +62,13 @@ public struct MessageContent: Sendable {
     public var longitude: Double?
     public var vcards: [String] = []
     public var pollOptions: [String] = []
+    /// How many options one person may pick; 0: any number.
+    public var pollSelectable = 0
+    /// The secret a poll carries, which its votes are encrypted with.
+    public var messageSecret: Data?
+    /// A vote, still encrypted (``PollVote/open(_:iv:secret:pollID:creator:voter:)``).
+    public var voteCiphertext: Data?
+    public var voteIV: Data?
     public var linkTitle: String?
 
     public init() {}
@@ -89,6 +96,8 @@ public struct MessageContent: Sendable {
         let (message, viewOnce) = MessageContent.unwrap(wrapped)
         isViewOnce = viewOnce
         var context: ProtoMessage?
+        // MessageContextInfo (35), on the wrapper or inside it: the message secret (3).
+        messageSecret = message.message(35)?.bytes(3) ?? wrapped.message(35)?.bytes(3)
 
         func media(_ kind: MediaReference.Kind, _ part: ProtoMessage, mime: Int, sha: Int, length: Int, key: Int, encSHA: Int, path: Int)
             -> MediaReference
@@ -184,7 +193,16 @@ public struct MessageContent: Sendable {
             kind = .poll
             text = part.string(2)
             pollOptions = part.messages(3).compactMap { $0.string(1) }
+            pollSelectable = part.int(4) ?? 0
             context = part.message(5)
+        } else if let part = message.message(50) {
+            // PollUpdateMessage: the poll's key (1) and the encrypted vote (2: payload 1, IV 2).
+            kind = .pollVote
+            let key = part.message(1)
+            targetID = key?.string(3)
+            targetFromMe = key?.bool(2) ?? false
+            voteCiphertext = part.message(2)?.bytes(1)
+            voteIV = part.message(2)?.bytes(2)
         } else if let part = message.message(12) {
             let key = part.message(1)
             targetID = key?.string(3)
@@ -206,6 +224,7 @@ public struct MessageContent: Sendable {
         } else if let part = message.message(28) {
             kind = .text
             text = [part.string(4), part.string(6)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ": ")
+            context = part.message(7)
         } else if let part = message.message(75) {
             kind = .text
             text = [part.string(3), part.string(4)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
@@ -226,6 +245,13 @@ public struct MessageContent: Sendable {
         if message.has(46) { return "reaction" }
         if message.has(49) || message.has(60) || message.has(64) || message.has(50) { return "poll" }
         return mediaType(wrapped) == nil || message.has(6) ? "text" : "media"
+    }
+
+    /// What the `<meta>` of a poll's stanza says: a new poll, or a vote.
+    static func pollType(_ wrapped: ProtoMessage) -> String? {
+        let message = unwrap(wrapped).message
+        if message.has(50) { return "vote" }
+        return message.has(49) || message.has(60) || message.has(64) ? "creation" : nil
     }
 
     /// The `mediatype` WhatsApp wants on the `<enc>`.
@@ -289,9 +315,25 @@ public enum MessageBuilder {
         }
     }
 
+    /// The chat's timer, in seconds, for the messages built inside ``disappearing(after:_:)``.
+    @TaskLocal static var expiration: Int?
+
+    /// Builds a message that carries the chat's timer, so it disappears with the rest of the conversation.
+    public static func disappearing(after seconds: Int, _ build: () throws -> Data) rethrows -> Data {
+        try $expiration.withValue(seconds > 0 ? seconds : nil, operation: build)
+    }
+
+    public static func disappearing<T>(
+        after seconds: Int, isolation: isolated (any Actor)? = #isolation, _ operation: () async throws -> T
+    ) async rethrows -> T {
+        try await $expiration.withValue(seconds > 0 ? seconds : nil, operation: operation, isolation: isolation)
+    }
+
     static func context(quote: Quote?, mentions: [JID]) -> ProtoWriter? {
-        guard quote != nil || !mentions.isEmpty else { return nil }
+        let expiration = Self.expiration
+        guard quote != nil || !mentions.isEmpty || expiration != nil else { return nil }
         return ProtoWriter { context in
+            context.int(25, expiration)
             if let quote {
                 context.string(1, quote.id)
                 context.string(2, quote.sender.nonAD.description)
@@ -359,6 +401,68 @@ public enum MessageBuilder {
         }.data
     }
 
+    /// An invitation to a group, for someone who cannot be added directly. The code comes from WhatsApp's refusal to add them.
+    public static func groupInvite(group: JID, name: String, code: String, expiration: Int, caption: String? = nil) -> Data {
+        ProtoWriter { message in
+            message.message(28) {
+                $0.string(1, group.nonAD.description)
+                $0.string(2, code)
+                $0.int(3, expiration)
+                $0.string(4, name)
+                $0.string(6, caption)
+                $0.message(7, context(quote: nil, mentions: []))
+            }
+        }.data
+    }
+
+    /// A contact card: a name and phone numbers (digits with the country code). A number that is on WhatsApp opens a chat when tapped.
+    public static func contact(name: String, phones: [String]) -> Data {
+        ProtoWriter { message in
+            message.message(4) {
+                $0.string(1, name)
+                $0.string(16, vcard(name: name, phones: phones))
+                $0.message(17, context(quote: nil, mentions: []))
+            }
+        }.data
+    }
+
+    static func vcard(name: String, phones: [String]) -> String {
+        func escaped(_ text: String) -> String {
+            text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: ";", with: "\\;").replacingOccurrences(of: ",", with: "\\,")
+                .replacingOccurrences(of: "\n", with: " ")
+        }
+        var lines = ["BEGIN:VCARD", "VERSION:3.0", "N:;\(escaped(name));;;", "FN:\(escaped(name))"]
+        for phone in phones {
+            let digits = phone.filter(\.isNumber)
+            if !digits.isEmpty { lines.append("TEL;type=CELL;waid=\(digits):+\(digits)") }
+        }
+        return (lines + ["END:VCARD"]).joined(separator: "\n")
+    }
+
+    /// The phone numbers of a contact card, as written in it.
+    public static func phones(inVCard vcard: String) -> [String] {
+        vcard.split(whereSeparator: \.isNewline).compactMap { line in
+            guard line.uppercased().hasPrefix("TEL"), let colon = line.lastIndex(of: ":") else { return nil }
+            let number = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            return number.isEmpty ? nil : number
+        }
+    }
+
+    /// A poll. `selectable`: how many options one person may pick (0: any number). The secret is what votes are
+    /// encrypted with: without it nobody's vote can be read.
+    public static func poll(_ question: String, options: [String], selectable: Int = 1, secret: Data? = nil) -> Data {
+        let secret = secret ?? Random.bytes(32)
+        return ProtoWriter { message in
+            message.message(35) { $0.bytes(3, secret) }
+            message.message(49) { poll in
+                poll.string(2, question)
+                for option in options { poll.message(3) { $0.string(1, option) } }
+                poll.uint(4, UInt64(max(0, min(selectable, options.count))))
+                poll.message(5, context(quote: nil, mentions: []))
+            }
+        }.data
+    }
+
     public static func location(latitude: Double, longitude: Double, name: String? = nil, address: String? = nil) -> Data {
         ProtoWriter { message in
             message.message(5) {
@@ -366,6 +470,7 @@ public enum MessageBuilder {
                 $0.double(2, longitude)
                 $0.string(3, name)
                 $0.string(4, address)
+                $0.message(17, context(quote: nil, mentions: []))
             }
         }.data
     }
@@ -456,4 +561,28 @@ public enum MessageBuilder {
             }
         }.data
     }
+}
+
+/// Votes on a poll are encrypted with a key made from the poll's secret, its id, who made it and who votes.
+public enum PollVote {
+    static func key(secret: Data, pollID: String, creator: JID, voter: JID) -> (key: Data, additional: Data) {
+        let voterText = voter.nonAD.description
+        let info = Data((pollID + creator.nonAD.description + voterText + "Poll Vote").utf8)
+        return (Hash.hkdf(secret, info: info, length: 32), Data((pollID + "\u{0}" + voterText).utf8))
+    }
+
+    /// The options a vote picks, each as the SHA-256 of its text (``optionHash(_:)``). Nil when the key does not fit.
+    public static func open(_ payload: Data, iv: Data, secret: Data, pollID: String, creator: JID, voter: JID) -> [Data]? {
+        let (key, additional) = key(secret: secret, pollID: pollID, creator: creator, voter: voter)
+        guard let plain = try? AESGCM.open(payload, key: key, nonce: iv, additional: additional), let vote = try? ProtoMessage(plain) else { return nil }
+        return vote.allBytes(1)
+    }
+
+    static func seal(_ options: [String], iv: Data, secret: Data, pollID: String, creator: JID, voter: JID) throws -> Data {
+        let (key, additional) = key(secret: secret, pollID: pollID, creator: creator, voter: voter)
+        let plain = ProtoWriter { vote in for option in options { vote.bytes(1, optionHash(option)) } }.data
+        return try AESGCM.seal(plain, key: key, nonce: iv, additional: additional)
+    }
+
+    public static func optionHash(_ option: String) -> Data { Hash.sha256(Data(option.utf8)) }
 }

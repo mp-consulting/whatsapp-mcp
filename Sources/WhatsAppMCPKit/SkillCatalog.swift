@@ -42,7 +42,7 @@ public enum SkillCatalog {
         "whatsapp-links": "Gathers the links, places and recommendations people sent, by topic.",
         "whatsapp-money": "Works out who owes what from the amounts mentioned in a chat.",
         "whatsapp-translate": "Translates a chat and drafts replies in the other person's language.",
-        "whatsapp-voice-notes": "Lists voice notes by sender and saves them (it cannot transcribe).",
+        "whatsapp-voice-notes": "Lists voice notes by sender, transcribes them on your Mac and saves them.",
     ]
 
     public static let all: [WhatsAppSkill] = embedded.compactMap { folder, content in

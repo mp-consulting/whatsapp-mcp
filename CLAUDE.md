@@ -47,7 +47,8 @@ WHATSAPP_MCP_SUPPORT_DIR=<empty dir> whatsapp-mcp demo    # demo chats; then `ca
   `{"method","params"}` → `{"ok":true,"result":{}}` or `{"ok":false,"error":""}`. Methods: `status`, `link`, `unlink`,
   `reconnect`, `send_text`, `send_file`, `send_location`, `react`, `edit`, `revoke`, `mark_read`, `download`,
   `check_numbers`, `refresh_groups`, `create_group`, `group_members`, `rename_group`, `leave_group`, `group_invite`,
-  `chat_state`, `delete_chat`, `stop` (the daemon outlives the app; `build-app.sh --install` stops the old one).
+  `group_from_link`, `join_group`, `group_settings`, `community_groups`, `chat_state`, `delete_chat`, `clear_chat`,
+  `message_state`, `send_poll`, `send_contact`, `media_text`, `profile`, `channels`, `channel_messages`, `stop` (the daemon outlives the app; `build-app.sh --install` stops the old one).
 - States: `unlinked` (idle, no connection), `pairing` (QR codes rotate: 60 s, then 20 s each, then the client stops),
   `connecting`, `connected`, `refused` (logged out from the phone, or banned).
 - MCP servers open `chats.sqlite` read-only and start the daemon when it is not running (`DaemonClient.ensureRunning`;
@@ -106,8 +107,30 @@ WHATSAPP_MCP_SUPPORT_DIR=<empty dir> whatsapp-mcp demo    # demo chats; then `ca
   unmake admins, rename, leave, each through the send policy, at most 10 people per call. The invitation link is read
   without an OK (it asks WhatsApp, so it is a change tool) and replaced only with one. When someone leaves or is
   removed (by anyone), the group's sender key is dropped, so the next message goes out under a new one.
-- Not implemented: starring, clearing a chat, deleting a message for me and the other collections, issuing privacy tokens, joining
-  a group by its link, invitations sent to one person, group settings, calls, status, newsletters.
+- Also written to app state: mark unread (`markChatAsRead`, `regular_low`), clear a chat (`clearChat`), star (`star`)
+  and delete a message for me (`deleteMessageForMe`), all three in `regular_high`.
+- Polls (`Tools+Polls.swift`): the poll's secret is kept (`polls`); a vote is decrypted with a key derived from it,
+  the poll id and both addresses (`PollVote`), trying number and hidden id for each side. No tool casts a vote.
+- Disappearing messages: the chat's timer (`chat_settings`) is put on what the daemon sends
+  (`MessageBuilder.disappearing`); `message_flags.expires_at` is purged at most once a minute. View-once media keeps
+  no media reference. Status updates use the same expiry (24 h), live in chat `status@broadcast`, and are left out
+  of the chat list and of searches across chats.
+- Side tables (`chat_settings`, `message_flags`, `media_texts`, `group_links`, `calls`, `polls`) are read with `try?`:
+  a read-only store the daemon has not migrated yet still reads.
+- `extract_text` (`WhatsAppLink/MediaText.swift`): `SpeechTranscriber` (macOS 26) for audio, Vision for pictures,
+  PDFKit then Vision for PDFs, all on the Mac. The result goes into `media_texts` and is appended to the message's
+  text, which is what makes it searchable.
+- Tools that ask WhatsApp without changing anything are change tools with no approval: `check_numbers`,
+  `get_profile`, `group_invite_link`, `join_group` with `preview`, `list_community_groups`, `list_channels`,
+  `read_channel` (GraphQL query `w:mex` for the list, `newsletter` IQ for the posts; nothing is stored).
+- Calls: only the `<offer>` of an incoming `<call>` is recorded (`calls`); whether it was answered is not known.
+- Not implemented: casting a poll vote, votes from history sync, issuing privacy tokens, a group's picture, creating
+  or linking community groups, answering or placing calls, posting a status, following or posting in channels.
+- A poll's stanza carries `<meta polltype="creation">` (`vote` for a vote): without it the server closes the connection.
+- **Also checked live** (2026-12-10): poll and contact card to a person, mark unread, star, delete for me, clear a
+  chat, group description and the four admin-only settings, the link preview, joining by link, transcription, text
+  in a photo, about text and picture. **Not yet**: sticker, GIF, an invitation to one person, a disappearing chat,
+  a poll's votes, communities, channels (the list came back empty), calls, status updates.
 - A reaction, an edit, a deletion or a poll vote needs `decrypt-fail="hide"` on every `<enc>` of its stanza (the key
   distribution parts too): without it WhatsApp acknowledges the message and delivers it to nobody.
 - **Checked on live accounts** (two numbers of the same person, 2026-12-09): pairing, history sync, app state sync,

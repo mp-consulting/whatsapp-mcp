@@ -1,3 +1,5 @@
+import CoreGraphics
+import CoreText
 import Foundation
 import Testing
 @testable import WAProtocol
@@ -151,6 +153,229 @@ import WhatsAppStore
         try chats.write { try $0.upsertChat(self.anna, kind: .direct, name: nil, lastMessageAt: self.start.addingTimeInterval(900)) }
         try ingest.synced([.deleted(chat: try jid(anna), through: start.addingTimeInterval(100))])
         #expect(try chats.chat(anna) != nil)
+    }
+
+    @Test func starsClearedChatsAndMessagesDeletedForMeFollowThePhone() throws {
+        try message(anna, "A1", at: start)
+        try message(anna, "A2", at: start.addingTimeInterval(10))
+        try message(anna, "A3", at: start.addingTimeInterval(20))
+        try ingest.synced([.starred(chat: try jid(anna), id: "A1", true)])
+        #expect(try chats.message(chat: anna, id: "A1")?.isStarred == true)
+        try ingest.synced([.messageDeleted(chat: try jid(anna), id: "A2")])
+        #expect(try chats.message(chat: anna, id: "A2") == nil)
+        // Emptied with "keep starred": the star survives; then without.
+        try ingest.synced([.cleared(chat: try jid(anna), through: start.addingTimeInterval(20), keepStarred: true)])
+        #expect(try chats.message(chat: anna, id: "A1") != nil)
+        #expect(try chats.message(chat: anna, id: "A3") == nil)
+        try ingest.synced([.starred(chat: try jid(anna), id: "A1", false), .cleared(chat: try jid(anna), through: start.addingTimeInterval(20), keepStarred: false)])
+        #expect(try chats.counts().messages == 0)
+        #expect(try chats.chat(anna) != nil)
+    }
+
+    @Test func votesAreReadWhoeverIsNamedByNumberOrHiddenID() throws {
+        let secret = Data(repeating: 7, count: 32)
+        let poll = MessageContent(try ProtoMessage(MessageBuilder.poll("Quand ?", options: ["Samedi", "Dimanche"], selectable: 1, secret: secret)))
+        #expect(poll.kind == .poll)
+        #expect(poll.messageSecret == secret)
+        #expect(poll.pollSelectable == 1)
+        let me = "33699999999@s.whatsapp.net"
+        try chats.write { try self.ingest.apply($0, chat: self.family, id: "P1", sender: me, fromMe: true, date: self.start, content: poll, status: .sent, live: true) }
+        #expect(try chats.poll(chat: family, id: "P1")?.options.map(\.name) == ["Samedi", "Dimanche"])
+
+        // Ben is known by number here, and votes under his hidden id.
+        try session.saveLIDMapping(lid: try jid(hidden), phone: try jid(ben))
+        func vote(_ options: [String], from voter: String, filedAs sender: String, at date: Date) throws {
+            let iv = Data(repeating: 9, count: 12)
+            let sealed = try PollVote.seal(options, iv: iv, secret: secret, pollID: "P1", creator: try jid(me), voter: try jid(voter))
+            let message = ProtoWriter { message in
+                message.message(50) {
+                    $0.message(1, MessageBuilder.key(chat: try! self.jid(self.family), id: "P1", fromMe: false, sender: try! self.jid(me)))
+                    $0.message(2) {
+                        $0.bytes(1, sealed)
+                        $0.bytes(2, iv)
+                    }
+                }
+            }.data
+            let content = MessageContent(try ProtoMessage(message))
+            #expect(content.kind == .pollVote)
+            try chats.write { try self.ingest.apply($0, chat: self.family, id: UUID().uuidString, sender: sender, fromMe: false, date: date, content: content, status: nil, live: true) }
+        }
+        try vote(["Dimanche"], from: hidden, filedAs: ben, at: start.addingTimeInterval(10))
+        try vote(["Samedi"], from: anna, filedAs: anna, at: start.addingTimeInterval(20))
+        var read = try #require(try chats.poll(chat: family, id: "P1"))
+        #expect(read.options.map(\.voters) == [[anna], [ben]])
+        #expect(read.canReadVotes)
+        // Ben changes his mind; an older vote arriving late changes nothing; Anna takes hers back.
+        try vote(["Samedi"], from: hidden, filedAs: ben, at: start.addingTimeInterval(30))
+        try vote(["Dimanche"], from: hidden, filedAs: ben, at: start.addingTimeInterval(15))
+        try vote([], from: anna, filedAs: anna, at: start.addingTimeInterval(40))
+        read = try #require(try chats.poll(chat: family, id: "P1"))
+        #expect(read.options.map(\.voters) == [[ben], []])
+        // A vote sealed for someone else's poll opens nothing.
+        #expect(PollVote.open(Data(repeating: 0, count: 40), iv: Data(repeating: 9, count: 12), secret: secret, pollID: "P1", creator: try jid(me), voter: try jid(anna)) == nil)
+        // The poll goes with its message.
+        try chats.write { try $0.deleteMessage(chat: self.family, id: "P1") }
+        #expect(try chats.poll(chat: family, id: "P1") == nil)
+    }
+
+    @Test func disappearingAndViewOnceMessagesAreRespected() throws {
+        // A message built for a chat with a one-day timer carries it, whatever its kind.
+        let text = MessageBuilder.disappearing(after: 86_400) { MessageBuilder.text("à demain") }
+        let poll = MessageBuilder.disappearing(after: 86_400) { MessageBuilder.poll("Q", options: ["A", "B"]) }
+        #expect(MessageContent(try ProtoMessage(text)).expiration == 86_400)
+        #expect(MessageContent(try ProtoMessage(poll)).expiration == 86_400)
+        #expect(MessageContent(try ProtoMessage(MessageBuilder.text("sans"))).expiration == nil)
+
+        let now = Date()
+        func receive(_ id: String, _ raw: Data, at date: Date) throws {
+            let content = MessageContent(try ProtoMessage(raw))
+            try chats.write { try self.ingest.apply($0, chat: self.anna, id: id, sender: self.anna, fromMe: false, date: date, content: content, status: nil, live: true) }
+        }
+        try receive("E1", text, at: now.addingTimeInterval(-90_000))
+        try receive("E2", text, at: now)
+        #expect(chats.ephemeral(anna) == 86_400)
+        #expect(try chats.message(chat: anna, id: "E2")?.expiresAt != nil)
+        // The first one's day is over.
+        try chats.write { try $0.purgeExpired(now: now) }
+        #expect(try chats.message(chat: anna, id: "E1") == nil)
+        #expect(try chats.message(chat: anna, id: "E2") != nil)
+        // A message without a timer: the chat's timer is off again.
+        try receive("E3", MessageBuilder.text("plus de minuteur"), at: now)
+        #expect(chats.ephemeral(anna) == 0)
+
+        // A photo to be seen once: that it came is kept, not what it shows.
+        var reference = MediaReference(kind: .image)
+        reference.mimetype = "image/jpeg"
+        reference.mediaKey = Data(repeating: 1, count: 32)
+        reference.directPath = "/v/once"
+        let photo = MessageBuilder.media(reference, caption: "secret")
+        let once = ProtoWriter { $0.message(55) { $0.bytes(1, photo) } }.data
+        try receive("V1", once, at: now)
+        let stored = try #require(try chats.message(chat: anna, id: "V1"))
+        #expect(stored.isViewOnce)
+        #expect(stored.kind == "image")
+        #expect(stored.text == nil)
+        #expect(try chats.mediaReference(chat: anna, id: "V1") == nil)
+    }
+
+    @Test func whatAFileSaysIsKeptWithItsMessageAndFound() throws {
+        try chats.write {
+            var photo = MessageRecord(chat: self.anna, id: "I1", sender: self.anna, isFromMe: false, date: self.start, kind: "image", text: "le menu")
+            photo.attachment = Attachment(kind: "image", mimetype: "image/jpeg", fileName: nil, size: 10, seconds: nil, isVoiceNote: false, localPath: nil)
+            try $0.saveMessage(photo, live: true)
+            try $0.saveMediaText(chat: self.anna, id: "I1", kind: "image", language: nil, text: "Blanquette de veau 18 €")
+            // Asked twice: kept once.
+            try $0.saveMediaText(chat: self.anna, id: "I1", kind: "image", language: nil, text: "autre")
+        }
+        let stored = try #require(try chats.message(chat: anna, id: "I1"))
+        #expect(stored.text == "le menu\n\nBlanquette de veau 18 €")
+        #expect(stored.textSource == "image")
+        #expect(try chats.mediaText(chat: anna, id: "I1")?.text == "Blanquette de veau 18 €")
+        var query = MessageQuery()
+        query.text = "blanquette"
+        #expect(try chats.messages(query).map(\.id) == ["I1"])
+        // Heard again in another language: the earlier text gives way, the caption stays.
+        try chats.write { try $0.saveMediaText(chat: self.anna, id: "I1", kind: "image", language: "pt-PT", text: "Vitela 18 €", replace: true) }
+        #expect(try chats.message(chat: anna, id: "I1")?.text == "le menu\n\nVitela 18 €")
+        #expect(try chats.messages(query).isEmpty)
+        try chats.write { try $0.deleteMessage(chat: self.anna, id: "I1") }
+        #expect(try chats.mediaText(chat: anna, id: "I1") == nil)
+    }
+
+    @Test func textIsReadInAPicture() throws {
+        let size = CGSize(width: 900, height: 240)
+        let context = try #require(CGContext(
+            data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(origin: .zero, size: size))
+        let line = CTLineCreateWithAttributedString(NSAttributedString(
+            string: "Rendez-vous samedi 10h", attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 64, nil),
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0, alpha: 1),
+            ]))
+        context.textPosition = CGPoint(x: 40, y: 90)
+        CTLineDraw(line, context)
+        let text = try MediaText.text(inImage: try #require(context.makeImage()))
+        #expect(text.lowercased().contains("samedi"))
+    }
+
+    @Test func statusUpdatesAreKeptADayAndStayOutOfTheChats() throws {
+        func post(_ id: String, _ text: String, at date: Date, fromMe: Bool = false) throws -> IncomingMessage {
+            let raw = MessageBuilder.text(text)
+            return IncomingMessage(
+                id: id, chat: .statusBroadcast, sender: try jid(anna), isFromMe: fromMe, timestamp: date, pushName: nil,
+                content: MessageContent(try ProtoMessage(raw)), raw: raw)
+        }
+        let now = Date()
+        try ingest.live(try post("S1", "En vacances à Lisbonne", at: now.addingTimeInterval(-3600)))
+        try ingest.live(try post("S2", "hier", at: now.addingTimeInterval(-30 * 3600)))
+        try ingest.live(try post("S3", "le mien", at: now, fromMe: true))
+        var query = MessageQuery()
+        query.chat = "status@broadcast"
+        let kept = try chats.messages(query)
+        #expect(kept.map(\.id) == ["S1"])
+        #expect(kept.first?.sender == anna)
+        #expect(try #require(kept.first?.expiresAt) > now.addingTimeInterval(22 * 3600))
+        // Not a chat, not unread, not in a search across chats.
+        #expect(try chats.chats().isEmpty)
+        var search = MessageQuery()
+        search.text = "Lisbonne"
+        #expect(try chats.messages(search).isEmpty)
+        #expect(try chats.write { try $0.purgeExpired(now: now.addingTimeInterval(24 * 3600)) }.isEmpty)
+        #expect(try chats.messages(query).isEmpty)
+    }
+
+    @Test func whatIsKeptBesideAChatFollowsItWhenAddressesMerge() throws {
+        try chats.write {
+            var poll = MessageRecord(chat: self.hidden, id: "P1", sender: self.hidden, isFromMe: false, date: self.start, kind: "poll", text: "Quel jour ?")
+            poll.expiresAt = self.start.addingTimeInterval(3600)
+            try $0.saveMessage(poll, live: true)
+            try $0.savePoll(chat: self.hidden, id: "P1", secret: Data(repeating: 1, count: 32), selectable: 1, options: ["Samedi", "Dimanche"])
+            try $0.saveVote(chat: self.hidden, pollID: "P1", voter: self.hidden, options: ["Samedi"], date: self.start)
+            try $0.setEphemeral(self.hidden, seconds: 3600)
+            try $0.mergeAddress(self.hidden, into: self.anna)
+        }
+        #expect(chats.ephemeral(anna) == 3600)
+        let poll = try #require(try chats.poll(chat: anna, id: "P1"))
+        #expect(poll.canReadVotes)
+        #expect(poll.options.first?.voters == [anna])
+        #expect(try chats.message(chat: anna, id: "P1")?.expiresAt != nil)
+        #expect(try chats.write { try $0.purgeExpired(now: self.start.addingTimeInterval(7200)) }.isEmpty)
+        #expect(try chats.message(chat: anna, id: "P1") == nil)
+    }
+
+    @Test func aGroupKnowsItsCommunity() throws {
+        let community = "120363000000000050@g.us"
+        var parent = GroupInfo(jid: try jid(community), name: "Résidence", participants: [])
+        parent.isCommunity = true
+        var child = GroupInfo(jid: try jid(family), name: "Jardin", participants: [])
+        child.community = try jid(community)
+        try ingest.group(parent)
+        try ingest.group(child)
+        #expect(try chats.group(family)?.community == community)
+        let stored = try #require(try chats.group(community))
+        #expect(stored.isCommunity)
+        #expect(stored.communityGroups == [family])
+        child.community = nil
+        try ingest.group(child)
+        #expect(try chats.group(family)?.community == nil)
+        let reply = Node("iq", [:], [Node("sub_groups", [:], [Node("group", ["id": "120363000000000051", "subject": "Annonces"], [Node("default_sub_group")]), Node("group", ["id": "120363000000000052@g.us", "subject": "Jardin"])])])
+        let listed = WAClient.communityGroups(in: reply)
+        #expect(listed.map(\.jid.description) == ["120363000000000051@g.us", "120363000000000052@g.us"])
+        #expect(listed.map(\.isAnnouncements) == [true, false])
+    }
+
+    @Test func aCallThatRangIsListed() throws {
+        try ingest.synced([.contact(SyncedContact(jid: try jid(anna), fullName: "Anna Martin"))])
+        let call = IncomingCall(id: "C1", from: try jid(anna), date: start, isVideo: true, group: nil)
+        try ingest.call(call)
+        try ingest.call(call)
+        let calls = try chats.calls()
+        #expect(calls.count == 1)
+        #expect(calls.first?.chat == anna)
+        #expect(calls.first?.name == "Anna Martin")
+        #expect(calls.first?.isVideo == true)
     }
 
     @Test func theNewestKeyIsKeptAcrossSaves() throws {

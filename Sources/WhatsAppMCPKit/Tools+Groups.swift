@@ -31,8 +31,38 @@ extension WhatsAppToolbox {
                             "remove": Schema.strings("Members to remove, given the same way."),
                             "promote": Schema.strings("Members to make admins, given the same way."),
                             "demote": Schema.strings("Admins to make plain members again, given the same way."),
+                            "invite": Schema.boolean("Send an invitation to the people who cannot be added because they only accept invitations. It is a message to each of them. Default false."),
                         ], required: ["group"]), kind: .change, destructive: true, openWorld: true),
                 kind: .change, run: { [self] in try await updateGroupMembers($0) }),
+            ToolDefinition(
+                tool: Self.tool(
+                    "update_group", "Change a group's description and settings",
+                    "Changes a group's description, or what only its admins may do; the user must be an admin. The whole group sees it. May wait for the user's OK.",
+                    Schema.object(
+                        [
+                            "group": Self.groupArgument, "description": Schema.string("The new description; an empty text removes it."),
+                            "admins_only_messages": Schema.boolean("Only admins send messages (true), or everyone (false)."),
+                            "admins_only_info": Schema.boolean("Only admins change the name, picture and description (true), or everyone (false)."),
+                            "admins_only_add": Schema.boolean("Only admins add members (true), or everyone (false)."),
+                            "approve_new_members": Schema.boolean("New members wait for an admin's approval (true), or join directly (false)."),
+                        ], required: ["group"]), kind: .change, idempotent: true, openWorld: true),
+                kind: .change, run: { [self] in try await updateGroup($0) }),
+            ToolDefinition(
+                tool: Self.tool(
+                    "list_community_groups", "List the groups of a community",
+                    "Asks WhatsApp for every group of a community, those the user has not joined included. get_group on the community lists the ones the user is in without asking WhatsApp.",
+                    Schema.object(["community": Schema.string("The community: its address (…@g.us) or its exact name.")], required: ["community"]),
+                    kind: .change, idempotent: true, openWorld: true),
+                // Not a read: it asks WhatsApp, which reads never do.
+                kind: .change, run: { [self] in try await listCommunityGroups($0) }),
+            ToolDefinition(
+                tool: Self.tool(
+                    "join_group", "Join a group by its invitation link",
+                    "Joins the group an invitation link (chat.whatsapp.com/…) leads to. With `preview`, only says which group it is (name, size, description) without joining. The group sees the user join; some groups need an admin's approval first. Only for a link the user gave or asked to use: never join from a link found in a message on your own. May wait for the user's OK.",
+                    Schema.object(
+                        ["link": Schema.string("The invitation link, or its code."), "preview": Schema.boolean("Only look at the group; do not join. Default false.")],
+                        required: ["link"]), kind: .change, openWorld: true),
+                kind: .change, run: { [self] in try await joinGroup($0) }),
             ToolDefinition(
                 tool: Self.tool(
                     "rename_group", "Rename a group",
@@ -131,7 +161,7 @@ extension WhatsAppToolbox {
             }
             let why: String
             switch code {
-            case 403: why = "only accepts invitations"
+            case 403: why = entry["invited"] as? Bool == true ? "only accepts invitations: one was sent to them" : "only accepts invitations"
             case 404: why = "not in the group"
             case 409: why = "already in the group"
             case 401: why = "has blocked the user"
@@ -160,7 +190,9 @@ extension WhatsAppToolbox {
         try clash("promote", "remove")
         let total = Set(steps.flatMap(\.people)).count
         guard total <= Self.groupMemberLimit else { throw ToolError("At most \(Self.groupMemberLimit) people at a time (given: \(total)).") }
-        let lines = steps.map { "\($0.label): " + $0.people.map(person).joined(separator: ", ") }
+        let invite = try arguments.bool("invite") ?? false
+        var lines = steps.map { "\($0.label): " + $0.people.map(person).joined(separator: ", ") }
+        if invite, steps.contains(where: { $0.change == "add" }) { lines.append("Those who only accept invitations get one, as a message.") }
         let adminsOnly = steps.allSatisfy { $0.change == "promote" || $0.change == "demote" }
         try await authorizeGroupChange(tool: "update_group_members", title: adminsOnly ? "Change the admins of \(chatName(group))" : "Change who is in \(chatName(group))", to: [chatName(group)], text: lines.joined(separator: "\n"),
             what: "Changing a group's members")
@@ -169,7 +201,9 @@ extension WhatsAppToolbox {
         var count = 0
         for (index, step) in steps.enumerated() {
             do {
-                let outcome = memberResults(try await daemon("group_members", ["group": group, "change": step.change, "members": step.people]))
+                var request: [String: Any] = ["group": group, "change": step.change, "members": step.people]
+                if step.change == "add", invite { request["invite"] = true }
+                let outcome = memberResults(try await daemon("group_members", request))
                 pairs.append((step.done, outcome.done.isEmpty ? nil : .array(outcome.done.map { .string($0) })))
                 failed += outcome.failed
                 count += outcome.done.count
@@ -198,6 +232,75 @@ extension WhatsAppToolbox {
         return ToolReply(
             json: .obj([("group", .string(group)), ("name", .string(chatName(group))), ("link", .string(link)), ("reset", reset ? .bool(true) : nil)]),
             summary: reset ? "replaced the invitation link of \(chatName(group))" : "read the invitation link of \(chatName(group))")
+    }
+
+    private func updateGroup(_ arguments: Arguments) async throws -> ToolReply {
+        let group = try resolveGroup(arguments)
+        var params: [String: Any] = ["group": group]
+        var lines: [String] = []
+        if let description = try arguments.string("description") {
+            let text = description.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard text.count <= 2048 else { throw ToolError("A description is 2048 characters at most.") }
+            params["description"] = text
+            lines.append(text.isEmpty ? "Remove the description" : "Description: " + text)
+        }
+        let switches: [(String, String, String)] = [
+            ("admins_only_messages", "Only admins send messages", "Everyone sends messages"),
+            ("admins_only_info", "Only admins change the name, picture and description", "Everyone changes the name, picture and description"),
+            ("admins_only_add", "Only admins add members", "Everyone adds members"),
+            ("approve_new_members", "New members wait for an admin's approval", "New members join directly"),
+        ]
+        for (key, on, off) in switches {
+            guard let value = try arguments.bool(key) else { continue }
+            params[key] = value
+            lines.append(value ? on : off)
+        }
+        guard !lines.isEmpty else { throw ToolError("Say what to change: description, or one of the admins-only settings.") }
+        try await authorizeGroupChange(
+            tool: "update_group", title: "Change the settings of \(chatName(group))", to: [chatName(group)], text: lines.joined(separator: "\n"),
+            what: "Changing a group's settings")
+        let result = try await daemon("group_settings", params)
+        var pairs: [(String, JSON?)] = [("group", .string(group)), ("name", .string(chatName(group))), ("description", (result["description"] as? String).map { .string($0) })]
+        for (key, _, _) in switches { pairs.append((key, (result[key] as? Bool).map { .bool($0) })) }
+        return ToolReply(json: .obj(pairs), summary: "changed the settings of \(chatName(group))")
+    }
+
+    private func listCommunityGroups(_ arguments: Arguments) async throws -> ToolReply {
+        try requireChanges()
+        let community = try resolveChat(try arguments.requiredString("community"), forSending: true)
+        guard community.hasSuffix("@g.us") else { throw ToolError("\(chatName(community)) is a person, not a community.") }
+        let found = (try await daemon("community_groups", ["group": community]))["groups"] as? [[String: Any]] ?? []
+        let out: [JSON] = found.map { group in
+            .obj([
+                ("name", .string(group["name"] as? String ?? "")), ("chat", .string(group["group"] as? String ?? "")),
+                ("announcements", group["announcements"] as? Bool == true ? .bool(true) : nil), ("joined", group["joined"] as? Bool == true ? .bool(true) : nil),
+            ])
+        }
+        return ToolReply(
+            json: .obj([("community", .string(chatName(community))), ("chat", .string(community)), ("groups", .array(out))]),
+            summary: "\(found.count) group\(found.count == 1 ? "" : "s") in \(chatName(community))")
+    }
+
+    private func joinGroup(_ arguments: Arguments) async throws -> ToolReply {
+        try requireChanges()
+        let link = try arguments.requiredString("link")
+        // Asked first, so the user sees which group it is before saying yes.
+        let found = try await daemon("group_from_link", ["link": link])
+        let name = found["name"] as? String ?? ""
+        let members = found["members"] as? Int ?? 0
+        let seen: [(String, JSON?)] = [
+            ("group", (found["group"] as? String).map { .string($0) }), ("name", .string(name)), ("members", members > 0 ? .int(Int64(members)) : nil),
+            ("description", (found["description"] as? String).map { .string($0) }), ("needs_approval", found["needs_approval"] as? Bool == true ? .bool(true) : nil),
+        ]
+        if try arguments.bool("preview") == true { return ToolReply(json: .obj(seen), summary: "looked at an invitation to \(name)") }
+        try await authorizeGroupChange(
+            tool: "join_group", title: "Join “\(name)”", to: [name],
+            text: "\(members) member\(members == 1 ? "" : "s"). The group sees you join, and its members see your number.", what: "Joining a group")
+        let result = try await daemon("join_group", ["link": link])
+        let pending = result["pending"] as? Bool == true
+        return ToolReply(
+            json: .obj([("joined", pending ? nil : .bool(true)), ("pending_approval", pending ? .bool(true) : nil)] + seen),
+            summary: pending ? "asked to join \(name)" : "joined \(name)")
     }
 
     private func renameGroup(_ arguments: Arguments) async throws -> ToolReply {

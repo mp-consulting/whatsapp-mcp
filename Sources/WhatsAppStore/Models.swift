@@ -78,6 +78,12 @@ public struct Message: Sendable, Equatable {
     public var latitude: Double?
     public var longitude: Double?
     public var reactions: [Reaction]
+    /// Sent to be seen once: its content is only on the phone.
+    public var isViewOnce = false
+    /// When the chat's timer deletes it.
+    public var expiresAt: Date?
+    /// Where part of the text comes from when this Mac worked it out: `transcript`, `image` or `pdf`.
+    public var textSource: String?
 }
 
 public struct Contact: Sendable, Equatable {
@@ -107,6 +113,14 @@ public struct Group: Sendable, Equatable {
     public var created: Date?
     public var isAnnouncement: Bool
     public var members: [GroupMember]
+    /// The community this group belongs to.
+    public var community: String?
+    /// A community: its groups are in `communityGroups`.
+    public var isCommunity = false
+    /// The community's own announcement group.
+    public var isCommunityAnnouncements = false
+    /// For a community: its groups this account is in.
+    public var communityGroups: [String] = []
 }
 
 /// A message to write into the store.
@@ -127,6 +141,8 @@ public struct MessageRecord: Sendable {
     public var attachment: Attachment?
     /// What the daemon needs to fetch the file (opaque here).
     public var mediaReference: Data?
+    public var isViewOnce = false
+    public var expiresAt: Date?
 
     public init(chat: String, id: String, sender: String, isFromMe: Bool, date: Date, kind: String, text: String? = nil) {
         self.chat = chat
@@ -137,6 +153,34 @@ public struct MessageRecord: Sendable {
         self.kind = kind
         self.text = text
     }
+}
+
+/// A poll with what is known of its votes. Votes cast before this Mac was linked, or while it could not read them, are missing.
+public struct Poll: Sendable, Equatable {
+    public struct Option: Sendable, Equatable {
+        public var name: String
+        public var voters: [String]
+    }
+
+    public var chat: String
+    public var id: String
+    public var question: String
+    /// How many options one person may pick; 0: any number.
+    public var selectable: Int
+    public var options: [Option]
+    public var date: Date
+    /// False for a poll from before this version: its votes cannot be read.
+    public var canReadVotes: Bool
+}
+
+/// A call that rang while this Mac was connected.
+public struct CallRecord: Sendable, Equatable {
+    public var id: String
+    public var chat: String
+    public var name: String
+    public var date: Date
+    public var isVideo: Bool
+    public var group: String?
 }
 
 /// What to look for in messages.

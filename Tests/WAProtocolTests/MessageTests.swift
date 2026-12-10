@@ -143,4 +143,84 @@ import Testing
         #expect(bundle?.signedPreKeyID == 7)
         #expect(bundle?.signedPreKeySignature == signed.signature)
     }
+
+    @Test func aContactCardReadsBackWithItsNumbers() throws {
+        let content = MessageContent(try ProtoMessage(MessageBuilder.contact(name: "Dupont; Jean", phones: ["+33 6 00 00 00 01", "442079460000"])))
+        #expect(content.kind == .contact)
+        #expect(content.text == "Dupont; Jean")
+        let card = try #require(content.vcards.first)
+        #expect(card.contains("FN:Dupont\\; Jean"))
+        #expect(card.contains("TEL;type=CELL;waid=33600000001:+33600000001"))
+        #expect(MessageBuilder.phones(inVCard: card) == ["+33600000001", "+442079460000"])
+        #expect(MessageBuilder.phones(inVCard: "BEGIN:VCARD\r\nTEL;TYPE=HOME: 01 23 45 \r\nEND:VCARD") == ["01 23 45"])
+    }
+
+    @Test func anInvitationLinkGivesItsCode() {
+        #expect(WAClient.inviteCode("https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQrStUv?mode=x") == "AbCdEfGhIjKlMnOpQrStUv")
+        #expect(WAClient.inviteCode(" chat.whatsapp.com/AbCdEfGhIjKlMnOpQrStUv ") == "AbCdEfGhIjKlMnOpQrStUv")
+        #expect(WAClient.inviteCode("AbCdEfGhIjKlMnOpQrStUv") == "AbCdEfGhIjKlMnOpQrStUv")
+        #expect(WAClient.inviteCode("https://example.com/AbCdEfGhIjKlMnOpQrStUv") == nil)
+        #expect(WAClient.inviteCode("short") == nil)
+    }
+
+    @Test func aRefusedAddCarriesWhatAnInvitationNeeds() throws {
+        let reply = Node("iq", [:], [Node("add", [:], [
+            Node("participant", ["jid": "33600000001@s.whatsapp.net", "error": "403"], [Node("add_request", ["code": "XYZ", "expiration": "1790000000"])]),
+            Node("participant", ["jid": "33600000002@s.whatsapp.net", "error": "200"]),
+        ])])
+        let results = WAClient.memberResults(in: reply, change: .add)
+        #expect(results.map(\.error) == [403, nil])
+        #expect(results[0].inviteCode == "XYZ")
+        #expect(results[0].inviteExpiration == 1_790_000_000)
+        let invitation = MessageContent(try ProtoMessage(MessageBuilder.groupInvite(group: try #require(JID("120363000000000001@g.us")), name: "Famille", code: "XYZ", expiration: 1_790_000_000)))
+        #expect(invitation.kind == .text)
+        #expect(invitation.text?.contains("Famille") == true)
+    }
+
+    @Test func aProfilePictureIsOnlyFetchedFromWhatsApp() {
+        func reply(_ attrs: [String: Node.Attr]) -> Node { Node("iq", [:], [Node("picture", attrs)]) }
+        #expect(WAClient.pictureURL(in: reply(["url": "https://pps.whatsapp.net/v/t61/1.jpg?oh=a"]))?.host == "pps.whatsapp.net")
+        #expect(WAClient.pictureURL(in: reply(["url": "https://example.com/1.jpg"])) == nil)
+        #expect(WAClient.pictureURL(in: reply(["url": "https://evilwhatsapp.net/1.jpg"])) == nil)
+        #expect(WAClient.pictureURL(in: reply(["url": "http://pps.whatsapp.net/1.jpg"])) == nil)
+        #expect(WAClient.pictureURL(in: reply(["status": "204"])) == nil)
+    }
+
+    @Test func anIncomingCallIsRead() throws {
+        let node = Node("call", ["from": "100000000000002@lid", "t": "1780000000", "id": "x"], [
+            Node("offer", ["call-id": "ABC", "call-creator": "100000000000002@lid", "caller_pn": "33600000001@s.whatsapp.net"], [Node("audio"), Node("video")])
+        ])
+        let call = try #require(WAClient.call(from: node))
+        #expect(call.id == "ABC")
+        #expect(call.from.description == "33600000001@s.whatsapp.net")
+        #expect(call.isVideo)
+        #expect(call.date == Date(timeIntervalSince1970: 1_780_000_000))
+        #expect(WAClient.call(from: Node("call", ["from": "100000000000002@lid"], [Node("terminate", ["call-id": "ABC"])])) == nil)
+    }
+
+    @Test func followedChannelsAndTheirPostsAreRead() throws {
+        let json = #"{"xwa2_newsletter_subscribed":[{"id":"120363000000000009@newsletter","thread_metadata":{"name":{"text":"Mairie"},"description":{"text":"Infos"},"subscribers_count":"1200"},"viewer_metadata":{"mute":"ON","role":"SUBSCRIBER"}},{"id":"nope"}]}"#
+        let data = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let channels = WAClient.channels(in: data)
+        #expect(channels.count == 1)
+        #expect(channels.first?.name == "Mairie")
+        #expect(channels.first?.followers == 1200)
+        #expect(channels.first?.isMuted == true)
+        let reply = Node("iq", [:], [Node("messages", [:], [
+            Node("message", ["id": "B", "server_id": "102", "t": "1780000100"], [Node("plaintext", [:], MessageBuilder.text("Marché samedi")), Node("views_count", ["count": "40"])]),
+            Node("message", ["id": "A", "server_id": "101", "t": "1780000000"], [Node("plaintext", [:], MessageBuilder.text("Bonjour"))]),
+            Node("message", ["id": "C", "server_id": "103", "t": "1780000200"]),
+        ])])
+        let posts = WAClient.channelMessages(in: reply)
+        #expect(posts.map(\.id) == ["A", "B"])
+        #expect(posts.last?.content.text == "Marché samedi")
+        #expect(posts.last?.views == 40)
+    }
+
+    @Test func aPollsStanzaSaysItIsANewPoll() throws {
+        let poll = try ProtoMessage(MessageBuilder.poll("Quel jour ?", options: ["Samedi", "Dimanche"]))
+        #expect(MessageContent.stanzaType(poll) == "poll")
+        #expect(MessageContent.pollType(poll) == "creation")
+        #expect(MessageContent.pollType(try ProtoMessage(MessageBuilder.text("x"))) == nil)
+    }
 }

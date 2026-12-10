@@ -328,6 +328,12 @@ extension WhatsAppToolbox {
                 ("chat", .string(group.jid)), ("subject", .string(group.subject)), ("description", group.topic.map { .string($0) }),
                 ("created", group.created.map(Render.date)), ("owner", group.owner.map { .string(chatName($0)) }),
                 ("only_admins_can_write", group.isAnnouncement ? .bool(true) : nil),
+                ("community", group.community.map { .string(chatName($0)) }), ("community_chat", group.community.map { .string($0) }),
+                ("community_announcements", group.isCommunityAnnouncements ? .bool(true) : nil), ("is_community", group.isCommunity ? .bool(true) : nil),
+                (
+                    "community_groups",
+                    group.communityGroups.isEmpty ? nil : .array(group.communityGroups.map { .obj([("name", .string(chatName($0))), ("chat", .string($0))]) })
+                ),
                 (
                     "members",
                     .array(

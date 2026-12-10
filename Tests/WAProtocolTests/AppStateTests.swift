@@ -350,6 +350,10 @@ import Testing
             (.archive(true, last: last), chat, "regular_low", [.archived(chat: chat, true), .pinned(chat: chat, false)]),
             (.archive(false, last: nil), chat, "regular_low", [.archived(chat: chat, false)]),
             (.delete(last: last), group, "regular_high", [.deleted(chat: group, through: last.date)]),
+            (.clear(last: last), chat, "regular_high", [.cleared(chat: chat, through: last.date, keepStarred: false)]),
+            (.star(true, message: last), group, "regular_high", [.starred(chat: group, id: "M9", true)]),
+            (.star(false, message: last), chat, "regular_high", [.starred(chat: chat, id: "M9", false)]),
+            (.deleteMessage(last), group, "regular_high", [.messageDeleted(chat: group, id: "M9")]),
         ]
         for (change, target, collection, expected) in cases {
             let (name, writes) = AppStateWrite.writes(for: change, chat: target)
@@ -379,6 +383,27 @@ import Testing
             #expect(read.unreadable == 0)
             #expect(read.changes == expected)
         }
+    }
+
+    @Test func aMessageIsNamedByItsAuthorInAGroupOnly() throws {
+        let chat = try #require(JID(anna))
+        let group = try #require(JID("120363000000000001@g.us"))
+        let theirs = LastMessage(id: "M1", isFromMe: false, sender: chat, date: Date(timeIntervalSince1970: 1_780_000_000))
+        let mine = LastMessage(id: "M2", isFromMe: true, sender: nil, date: Date(timeIntervalSince1970: 1_780_000_000))
+        #expect(AppStateWrite.writes(for: .star(true, message: theirs), chat: group).writes[0].index == ["star", group.description, "M1", "0", anna])
+        #expect(AppStateWrite.writes(for: .star(true, message: theirs), chat: chat).writes[0].index == ["star", anna, "M1", "0", "0"])
+        #expect(AppStateWrite.writes(for: .deleteMessage(mine), chat: group).writes[0].index == ["deleteMessageForMe", group.description, "M2", "1", "0"])
+        let unread = AppStateWrite.writes(for: .read(false, last: theirs), chat: chat)
+        #expect(unread.collection == "regular_low")
+        #expect(unread.writes[0].index == ["markChatAsRead", anna])
+        #expect(try ProtoMessage(unread.writes[0].action).bool(1) == false)
+    }
+
+    /// The key a vote is sealed with, against a value worked out apart from this code (HKDF in Python).
+    @Test func aVoteKeyMatchesTheReference() throws {
+        let made = PollVote.key(secret: Data(0..<32), pollID: "P1", creator: try #require(JID(anna)), voter: try #require(JID(hidden)))
+        #expect(hex(made.key) == "0e0c23f2bd13df82b6a653cda8cb467c08243859135999575648c3505ed68440")
+        #expect(made.additional == Data("P1\u{0}\(hidden)".utf8))
     }
 
     @Test func theNewestKeySigns() throws {

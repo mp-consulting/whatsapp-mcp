@@ -33,6 +33,7 @@ public actor LinkDaemon {
     var lastHistory: Date?
     var historyChunks = 0
     var own = ""
+    private var lastPurge = Date.distantPast
     let started = Date()
 
     public init(log: @escaping @Sendable (String) -> Void = { _ in }) throws {
@@ -46,7 +47,7 @@ public actor LinkDaemon {
         }
     }
 
-    var ingest: Ingest { Ingest(chats: chats, session: session, own: own) }
+    var ingest: Ingest { Ingest(chats: chats, session: session, own: own, ownLID: (try? session.loadDevice())?.lid?.nonAD) }
 
     /// Runs until the process ends.
     public func run() async {
@@ -103,6 +104,7 @@ public actor LinkDaemon {
             detail = reason
         case .message(let message):
             do { try ingest.live(message) } catch { log("storing a message failed: \(error)") }
+            purgeExpired()
         case .receipt(let receipt):
             try? ingest.receipt(receipt)
         case .historySync(let history):
@@ -115,6 +117,8 @@ public actor LinkDaemon {
                 log("storing history failed: \(error)")
             }
         case .offlineSyncCompleted: break
+        case .call(let call):
+            do { try ingest.call(call) } catch { log("storing a call failed: \(error)") }
         case .contactsChanged:
             Task { await self.refreshGroups() }
         case .synced(let changes, let collection):
@@ -193,6 +197,20 @@ public actor LinkDaemon {
     }
 
     private func dispatch(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
+        purgeExpired()
+        guard ["send_text", "send_file", "send_location", "send_poll", "send_contact"].contains(method), let chat = try? chat(params) else {
+            return try await run(method, params)
+        }
+        // A new message follows the chat's timer for disappearing messages, and may be announced by "typing…".
+        try requireConnection()
+        let address = chat.isGroup ? chat.description : ingest.canonical(chat)
+        let typing = params["typing"] as? Bool == true
+        if typing { await showTyping(in: chat, for: params["text"] as? String ?? params["caption"] as? String) }
+        defer { if typing { Task { try? await self.client.setPresence(available: false) } } }
+        return try await MessageBuilder.disappearing(after: chats.ephemeral(address)) { try await self.run(method, params) }
+    }
+
+    private func run(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
         switch method {
         case "status": return status()
         case "link":
@@ -226,19 +244,31 @@ public actor LinkDaemon {
         case "send_text": return try await sendText(params)
         case "send_file": return try await sendFile(params)
         case "send_location": return try await sendLocation(params)
+        case "send_poll": return try await sendPoll(params)
+        case "send_contact": return try await sendContact(params)
         case "react": return try await react(params)
         case "edit": return try await edit(params)
         case "revoke": return try await revoke(params)
         case "mark_read": return try await markRead(params)
         case "download": return try await download(params)
         case "check_numbers": return try await checkNumbers(params)
+        case "profile": return try await profile(params)
+        case "channels": return try await channels()
+        case "channel_messages": return try await channelMessages(params)
         case "create_group": return try await createGroup(params)
         case "group_members": return try await groupMembers(params)
         case "rename_group": return try await renameGroup(params)
         case "leave_group": return try await leaveGroup(params)
         case "group_invite": return try await groupInvite(params)
+        case "group_from_link": return try await groupFromLink(params)
+        case "join_group": return try await joinGroup(params)
+        case "group_settings": return try await groupSettings(params)
+        case "community_groups": return try await communityGroups(params)
         case "chat_state": return try await chatState(params)
         case "delete_chat": return try await deleteChat(params)
+        case "clear_chat": return try await clearChat(params)
+        case "message_state": return try await messageState(params)
+        case "media_text": return try await mediaText(params)
         case "refresh_groups":
             try requireConnection()
             await refreshGroups()
@@ -276,6 +306,25 @@ public actor LinkDaemon {
             throw RequestError("chat must be a WhatsApp address (…@s.whatsapp.net or …@g.us)")
         }
         return jid.nonAD
+    }
+
+    /// Deletes the messages whose timer ran out, at most once a minute.
+    private func purgeExpired() {
+        guard Date().timeIntervalSince(lastPurge) > 60 else { return }
+        lastPurge = Date()
+        do {
+            var files: [String] = []
+            try chats.write { files = try $0.purgeExpired() }
+            Ingest.removeDownloads(files)
+        } catch { log("removing expired messages failed: \(error)") }
+    }
+
+    /// Shows "typing…" for a moment, as a person writing would, then lets the phone notify again.
+    private func showTyping(in chat: JID, for text: String?) async {
+        try? await client.setPresence(available: true)
+        try? await client.setTyping(true, in: chat)
+        let seconds = min(4, 1 + Double(text?.count ?? 20) / 40)
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     }
 
     /// Sends a built message and files it in the store.
@@ -331,6 +380,22 @@ public actor LinkDaemon {
         return try await deliver(MessageBuilder.text(text, quote: try quote(params, chat: chat), mentions: mentions(params)), to: chat)
     }
 
+    private func sendContact(_ params: [String: Any]) async throws -> [String: Any] {
+        let chat = try chat(params)
+        guard let name = params["name"] as? String, !name.isEmpty, let phones = params["phones"] as? [String], !phones.isEmpty else {
+            throw RequestError("a name and a phone number are needed")
+        }
+        return try await deliver(MessageBuilder.contact(name: name, phones: phones), to: chat)
+    }
+
+    private func sendPoll(_ params: [String: Any]) async throws -> [String: Any] {
+        let chat = try chat(params)
+        guard let question = params["question"] as? String, !question.isEmpty, let options = params["options"] as? [String], (2...12).contains(options.count)
+        else { throw RequestError("a question and 2 to 12 options are needed") }
+        let selectable = params["multiple"] as? Bool == true ? 0 : 1
+        return try await deliver(MessageBuilder.poll(question, options: options, selectable: selectable), to: chat)
+    }
+
     private func sendLocation(_ params: [String: Any]) async throws -> [String: Any] {
         let chat = try chat(params)
         guard let latitude = params["latitude"] as? Double, let longitude = params["longitude"] as? Double else {
@@ -353,7 +418,15 @@ public actor LinkDaemon {
         let mimetype = type?.preferredMIMEType ?? "application/octet-stream"
         let asDocument = params["as_document"] as? Bool ?? false
         var kind = MediaReference.Kind.document
-        if !asDocument {
+        let asSticker = params["sticker"] as? Bool ?? false
+        let asGIF = params["gif"] as? Bool ?? false
+        if asSticker {
+            guard mimetype == "image/webp" else { throw RequestError("a sticker is a WebP image (512 × 512)") }
+            kind = .sticker
+        } else if asGIF {
+            guard mimetype == "video/mp4" else { throw RequestError("WhatsApp plays GIFs from MP4 video: convert the file to MP4 first") }
+            kind = .video
+        } else if !asDocument {
             if mimetype == "image/jpeg" || mimetype == "image/png" {
                 kind = .image
             } else if mimetype == "video/mp4" {
@@ -380,11 +453,18 @@ public actor LinkDaemon {
                 reference.height = Int(size.height)
             }
             if kind == .audio, params["voice_note"] as? Bool == true { reference.isVoiceNote = true }
+            if kind == .video, asGIF { reference.isGIF = true }
+        case .sticker:
+            if let source = CGImageSourceCreateWithData(data as CFData, nil) {
+                let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+                reference.width = properties?[kCGImagePropertyPixelWidth] as? Int
+                reference.height = properties?[kCGImagePropertyPixelHeight] as? Int
+            }
         default: break
         }
         let caption = (params["caption"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let message = MessageBuilder.media(
-            reference, caption: kind == .audio ? nil : caption, quote: try quote(params, chat: chat), mentions: mentions(params))
+            reference, caption: kind == .audio || kind == .sticker ? nil : caption, quote: try quote(params, chat: chat), mentions: mentions(params))
         return try await deliver(message, to: chat, localPath: path)
     }
 
@@ -404,7 +484,7 @@ public actor LinkDaemon {
     private func target(_ params: [String: Any]) throws -> (chat: JID, message: Message) {
         let chat = try chat(params)
         guard let id = params["id"] as? String else { throw RequestError("id is needed") }
-        let address = chat.isGroup ? chat.description : ingest.canonical(chat)
+        let address = chat.isGroup || chat.isBroadcast ? chat.description : ingest.canonical(chat)
         guard let message = try chats.message(chat: address, id: id) else { throw RequestError("no message \(id) in that chat") }
         return (chat, message)
     }
@@ -475,6 +555,50 @@ public actor LinkDaemon {
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
         try chats.write { try $0.setLocalPath(chat: message.chat, id: message.id, path: destination.path) }
         return ["path": destination.path, "size": file.count]
+    }
+
+    /// What is said in a voice note, or written in a photo or a PDF: worked out on this Mac, once, and kept with the message.
+    private func mediaText(_ params: [String: Any]) async throws -> [String: Any] {
+        let (_, message) = try target(params)
+        func answer(_ kind: String, _ language: String?, _ text: String) -> [String: Any] {
+            var out: [String: Any] = ["chat": message.chat, "id": message.id, "kind": kind, "text": text]
+            if let language { out["language"] = language }
+            return out
+        }
+        // Kept from the first time, unless a voice note is now asked for in another language.
+        let asked = (params["language"] as? String)?.lowercased().replacingOccurrences(of: "_", with: "-")
+        let known = try chats.mediaText(chat: message.chat, id: message.id)
+        if let known {
+            let sameLanguage = asked.map { (known.language ?? "").lowercased().hasPrefix($0.split(separator: "-").first.map(String.init) ?? $0) } ?? true
+            if known.kind != "transcript" || sameLanguage { return answer(known.kind, known.language, known.text) }
+        }
+        guard let attachment = message.attachment else { throw RequestError("that message has no file") }
+        guard !message.isViewOnce else { throw RequestError("that message was sent to be seen once: it is only on the phone") }
+        let mime = String((attachment.mimetype ?? "").prefix { $0 != ";" })
+        let kind: String
+        switch attachment.kind {
+        case "audio": kind = "transcript"
+        case "image", "sticker": kind = "image"
+        case "document" where mime == "application/pdf": kind = "pdf"
+        case "document" where mime.hasPrefix("image/"): kind = "image"
+        default: throw RequestError("only voice notes, audio, photos and PDFs can be read this way")
+        }
+        guard let path = try await download(params)["path"] as? String else { throw RequestError("the file could not be fetched") }
+        let url = URL(fileURLWithPath: path)
+        var language: String?
+        var text: String
+        do {
+            switch kind {
+            case "transcript": (text, language) = try await MediaText.transcript(of: url, language: params["language"] as? String)
+            case "pdf": text = try MediaText.text(inPDFAt: url)
+            default: text = try MediaText.text(inImageAt: url)
+            }
+        } catch let failure as MediaText.Failure { throw RequestError(failure.description) }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let found = (kind, language, text)
+        let again = known != nil
+        try chats.write { try $0.saveMediaText(chat: message.chat, id: message.id, kind: found.0, language: found.1, text: found.2, replace: again) }
+        return answer(kind, language, text)
     }
 
     private func people(_ params: [String: Any], _ key: String) throws -> [JID] { try Self.people(params[key]) }
@@ -569,7 +693,99 @@ public actor LinkDaemon {
         guard !members.isEmpty else { return ["results": [[String: Any]]()] }
         let done = try await groupCall { try await self.client.changeGroupMembers(group, members, change) }
         await store(group: group)
-        return ["results": results(done)]
+        var out = results(done)
+        // Someone who only accepts invitations gets one, when asked for: a message to them with the group's name.
+        if change == .add, params["invite"] as? Bool == true {
+            let name = (try? chats.group(group.description))?.subject ?? ""
+            for (index, result) in done.enumerated() where result.error == 403 {
+                guard let code = result.inviteCode, let expiration = result.inviteExpiration else { continue }
+                do {
+                    // An invitation is a message in that person's chat: it follows the chat's timer like any other.
+                    let person = result.jid.nonAD
+                    _ = try await MessageBuilder.disappearing(after: chats.ephemeral(ingest.canonical(person))) {
+                        try await self.deliver(MessageBuilder.groupInvite(group: group, name: name, code: code, expiration: expiration), to: person)
+                    }
+                    out[index]["invited"] = true
+                } catch { log("sending a group invitation failed: \(error)") }
+            }
+        }
+        return ["results": out]
+    }
+
+    private func link(_ params: [String: Any]) throws -> String {
+        guard let code = (params["link"] as? String).flatMap({ WAClient.inviteCode($0) }) else { throw RequestError("that is not a WhatsApp group invitation link") }
+        return code
+    }
+
+    private func linkCall<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
+        do { return try await body() } catch let error as IQError {
+            switch error.code {
+            case 410: throw RequestError("That invitation link was replaced or turned off: ask for a new one.")
+            case 406, 404: throw RequestError("WhatsApp does not know that invitation link.")
+            case 401, 403: throw RequestError("WhatsApp refused: this number was removed from that group, or cannot join it.")
+            case 409: throw RequestError("This number is already in that group.")
+            default: throw RequestError(Self.groupRefusal(error))
+            }
+        }
+    }
+
+    /// What an invitation link leads to, without joining.
+    private func groupFromLink(_ params: [String: Any]) async throws -> [String: Any] {
+        try requireConnection()
+        let code = try link(params)
+        let info = try await linkCall { try await self.client.group(fromInvite: code) }
+        var out: [String: Any] = ["group": info.jid.description, "name": info.name, "members": info.memberCount ?? info.participants.count]
+        if let topic = info.topic, !topic.isEmpty { out["description"] = topic }
+        if info.needsApproval { out["needs_approval"] = true }
+        if info.isCommunity { out["community"] = true }
+        return out
+    }
+
+    private func joinGroup(_ params: [String: Any]) async throws -> [String: Any] {
+        try requireConnection()
+        let code = try link(params)
+        let joined = try await linkCall { try await self.client.joinGroup(invite: code) }
+        if joined.pending { return ["group": joined.group.description, "pending": true] }
+        await store(group: joined.group)
+        return ["group": joined.group.description, "joined": true, "name": (try? chats.group(joined.group.description))?.subject ?? ""]
+    }
+
+    /// The description and what only admins may do.
+    private func groupSettings(_ params: [String: Any]) async throws -> [String: Any] {
+        try requireConnection()
+        let group = try group(params)
+        var done: [String: Any] = ["group": group.description]
+        if let text = params["description"] as? String {
+            try await groupCall { try await self.client.setGroupDescription(group, text) }
+            done["description"] = text
+        }
+        let settings: [(String, (Bool) -> GroupSetting)] = [
+            ("admins_only_messages", { .announce($0) }), ("admins_only_info", { .locked($0) }), ("approve_new_members", { .approval($0) }),
+            ("admins_only_add", { .adminsAdd($0) }),
+        ]
+        for (key, make) in settings {
+            guard let value = params[key] as? Bool else { continue }
+            let setting = make(value)
+            try await groupCall { try await self.client.setGroupSetting(group, setting) }
+            done[key] = value
+        }
+        await store(group: group)
+        return done
+    }
+
+    /// Every group of a community, with whether this number is in it.
+    private func communityGroups(_ params: [String: Any]) async throws -> [String: Any] {
+        try requireConnection()
+        let community = try group(params)
+        let found = try await groupCall { try await self.client.communityGroups(community) }
+        return [
+            "groups": found.map { entry -> [String: Any] in
+                var out: [String: Any] = ["group": entry.jid.description, "name": entry.name]
+                if entry.isAnnouncements { out["announcements"] = true }
+                if (try? chats.group(entry.jid.description)) ?? nil != nil { out["joined"] = true }
+                return out
+            }
+        ]
     }
 
     private func renameGroup(_ params: [String: Any]) async throws -> [String: Any] {
@@ -620,12 +836,56 @@ public actor LinkDaemon {
             try? chats.write { try $0.setChatFlags(address, archived: archived, pinned: archived ? false : nil) }
             done["archived"] = archived
         }
+        if let read = params["read"] as? Bool {
+            let newest = try lastMessage(address)
+            try await client.setChatState(chat, .read(read, last: newest.last))
+            try? chats.write { try $0.markRead(chat: address, read, ifNothingAfter: newest.date ?? Date()) }
+            done["read"] = read
+        }
         if let pinned = params["pinned"] as? Bool {
             try await client.setChatState(chat, .pin(pinned))
             try? chats.write { try $0.setChatFlags(address, pinned: pinned) }
             done["pinned"] = pinned
         }
         return done
+    }
+
+    /// Empties a chat on the phone, the other devices and here; the chat stays in the list.
+    private func clearChat(_ params: [String: Any]) async throws -> [String: Any] {
+        try requireConnection()
+        let chat = try chat(params)
+        let address = chat.isGroup ? chat.description : ingest.canonical(chat)
+        let newest = try lastMessage(address)
+        try await client.setChatState(chat, .clear(last: newest.last))
+        let through = newest.date ?? Date()
+        do {
+            var files: [String] = []
+            try chats.write { files = try $0.clearChat(address, through: through) }
+            Ingest.removeDownloads(files)
+        } catch { log("emptying a chat here failed: \(error)") }
+        return ["chat": address, "cleared": true]
+    }
+
+    /// Stars a message, or deletes it on this account only.
+    private func messageState(_ params: [String: Any]) async throws -> [String: Any] {
+        try requireConnection()
+        let chat = try chat(params)
+        let address = chat.isGroup ? chat.description : ingest.canonical(chat)
+        guard let id = params["id"] as? String, let message = try chats.message(chat: address, id: id) else { throw RequestError("no such message in that chat") }
+        let target = LastMessage(id: message.id, isFromMe: message.isFromMe, sender: message.isFromMe ? nil : JID(message.sender), date: message.date)
+        if let starred = params["starred"] as? Bool {
+            try await client.setChatState(chat, .star(starred, message: target))
+            try? chats.write { try $0.setStarred(chat: address, id: id, starred) }
+            return ["chat": address, "id": id, "starred": starred]
+        }
+        guard params["delete"] as? Bool == true else { throw RequestError("starred or delete is needed") }
+        try await client.setChatState(chat, .deleteMessage(target))
+        do {
+            var files: [String] = []
+            try chats.write { files = try $0.deleteMessage(chat: address, id: id) }
+            Ingest.removeDownloads(files)
+        } catch { log("deleting a message here failed: \(error)") }
+        return ["chat": address, "id": id, "deleted": true]
     }
 
     /// Deletes a chat on the phone, the other devices and here.
@@ -656,6 +916,62 @@ public actor LinkDaemon {
         let reset = params["reset"] as? Bool ?? false
         let link = try await groupCall { try await self.client.groupInviteLink(group, reset: reset) }
         return ["group": group.description, "link": link]
+    }
+
+    /// A person's "about" text and their picture (or a group's picture), as WhatsApp shows them to this account.
+    private func profile(_ params: [String: Any]) async throws -> [String: Any] {
+        try requireConnection()
+        let chat = try chat(params)
+        let address = chat.isGroup ? chat.description : ingest.canonical(chat)
+        var out: [String: Any] = ["chat": address]
+        if !chat.isGroup {
+            let found = try await client.userInfo([chat])
+            if let about = (found[chat.nonAD] ?? found.values.first)?.status, !about.isEmpty { out["about"] = about }
+        }
+        guard params["picture"] as? Bool != false, let url = try await client.profilePictureURL(chat) else { return out }
+        var request = URLRequest(url: url, timeoutInterval: 30)
+        request.httpShouldHandleCookies = false
+        let (data, response) = try await URLSession(configuration: .ephemeral).data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty, data.count <= 5 * 1024 * 1024 else { return out }
+        let folder = StorePaths.mediaDirectory.appendingPathComponent("profiles", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let file = folder.appendingPathComponent(String(address.prefix { $0 != "@" }) + ".jpg")
+        try data.write(to: file, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        out["picture"] = file.path
+        return out
+    }
+
+    /// The channels this number follows. Asked of WhatsApp each time: nothing of them is kept here.
+    private func channels() async throws -> [String: Any] {
+        try requireConnection()
+        let found = try await client.followedChannels()
+        return [
+            "channels": found.map { channel -> [String: Any] in
+                var out: [String: Any] = ["channel": channel.jid.description, "name": channel.name]
+                if let about = channel.about { out["about"] = about }
+                if let followers = channel.followers { out["followers"] = followers }
+                if channel.isMuted { out["muted"] = true }
+                return out
+            }
+        ]
+    }
+
+    private func channelMessages(_ params: [String: Any]) async throws -> [String: Any] {
+        try requireConnection()
+        guard let jid = (params["channel"] as? String).flatMap({ JID($0) }), jid.isNewsletter else { throw RequestError("that is not a channel's address") }
+        let count = min(max(params["limit"] as? Int ?? 20, 1), 100)
+        let posts = try await client.channelMessages(jid, count: count)
+        return [
+            "messages": posts.compactMap { post -> [String: Any]? in
+                guard let record = Ingest.record(chat: jid.description, id: post.id, sender: jid.description, fromMe: false, date: post.date, content: post.content)
+                else { return nil }
+                var out: [String: Any] = ["id": post.id, "at": post.date.timeIntervalSince1970, "kind": record.kind]
+                if let text = record.text, !text.isEmpty { out["text"] = text }
+                if let views = post.views { out["views"] = views }
+                return out
+            }
+        ]
     }
 
     private func checkNumbers(_ params: [String: Any]) async throws -> [String: Any] {

@@ -54,16 +54,22 @@ Or from a terminal: `whatsapp-mcp link`, then `whatsapp-mcp install`.
 
 | | Tools |
 |---|---|
-| Read | `list_chats`, `get_messages`, `get_message`, `search_messages`, `find_contact`, `get_group` |
+| Read | `list_chats`, `get_messages`, `get_message`, `search_messages`, `find_contact`, `get_group`, `get_poll` |
 | Overview | `unread_overview`, `needs_response`, `awaiting_reply`, `chat_statistics`, `wait_for_message`, `whatsapp_status` |
-| Send | `send_message`, `send_file`, `send_location`, `edit_message` |
-| Change | `react_to_message`, `mark_read`, `delete_message` |
-| Chats | `update_chat` (mute, pin, archive), `delete_chat` |
-| Groups | `create_group`, `update_group_members` (add, remove, make admin), `rename_group`, `leave_group`, `group_invite_link` |
-| Files | `save_attachment`, `export_chat`, `check_numbers` |
+| Send | `send_message`, `send_file` (also stickers and GIFs), `send_location`, `send_poll`, `send_contact`, `edit_message` |
+| Change | `react_to_message`, `mark_read`, `delete_message` (for everyone or for you), `star_message` |
+| Chats | `update_chat` (mute, pin, archive, mark unread), `clear_chat`, `delete_chat` |
+| Groups | `create_group`, `update_group_members` (add, remove, make admin, invite), `rename_group`, `update_group` (description, admin-only settings), `join_group`, `leave_group`, `group_invite_link`, `list_community_groups` |
+| Files | `save_attachment`, `export_chat`, `extract_text` (voice note → text, text in photos and PDFs) |
+| People | `check_numbers`, `get_profile` (about text, picture) |
+| Beside the chats | `list_status`, `list_calls`, `list_channels`, `read_channel` |
 
 Search understands words, a sender, a chat, a period and a kind (`document`, `image`, `link`, `voice`…). Photos,
 videos, documents and voice notes are downloaded when you ask to save them.
+
+Voice notes are transcribed and photos and PDFs read **on your Mac** (Apple's speech and text recognition; voice
+notes need macOS 26): nothing is sent to a service, and the text is then found by search. Messages sent to a chat
+with disappearing messages carry its timer, and view-once media stays on the phone.
 
 **Several numbers.** Link as many as you have (*Link another number…* in the app, or `whatsapp-mcp accounts add Work`).
 Each keeps its own chats. Every tool takes `account`; reading defaults to the first number, and sending always asks
@@ -91,7 +97,7 @@ Thirteen Claude skills ship with the server (`whatsapp-mcp skills install`, or t
 | `/whatsapp-links` | Gathers the links, places and recommendations people sent, by topic |
 | `/whatsapp-money` | Works out who owes what from the amounts mentioned in a chat |
 | `/whatsapp-translate` | Translates a chat and drafts replies in the other person's language |
-| `/whatsapp-voice-notes` | Lists voice notes by sender and saves them (it cannot transcribe) |
+| `/whatsapp-voice-notes` | Lists voice notes by sender, transcribes them on your Mac and saves them |
 
 ## You stay in control
 

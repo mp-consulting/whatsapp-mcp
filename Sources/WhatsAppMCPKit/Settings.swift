@@ -36,6 +36,8 @@ public struct Settings: Codable, Sendable, Equatable {
     public var writeDirectories: [String] = []
     /// When non-empty, outgoing attachments may only come from these folders.
     public var attachDirectories: [String] = []
+    /// Show "typing…" in the chat for a moment before a message goes out. The account shows as online meanwhile.
+    public var showTyping = false
     /// Seconds to wait for a send approval.
     public var approvalTimeout: Double = 120
     /// Let the menu bar app look for a new release once a day.
@@ -77,6 +79,7 @@ public struct Settings: Codable, Sendable, Equatable {
         writeDirectories = field(.writeDirectories, [])
         attachDirectories = field(.attachDirectories, [])
         approvalTimeout = field(.approvalTimeout, defaults.approvalTimeout)
+        showTyping = field(.showTyping, defaults.showTyping)
         checkForUpdates = field(.checkForUpdates, defaults.checkForUpdates)
         updateInstalledSkills = field(.updateInstalledSkills, defaults.updateInstalledSkills)
         remoteAccess = field(.remoteAccess, defaults.remoteAccess)

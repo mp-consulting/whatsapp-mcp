@@ -3,8 +3,26 @@
 ## Unreleased
 
 - New tool `update_chat`: mute, pin or archive a chat. The phone and the other devices follow.
-- New tool `delete_chat`: delete a chat with its history, on the phone too, after the user's OK (29 tools in all).
+- New tool `delete_chat`: delete a chat with its history, on the phone too, after the user's OK.
 - A chat deleted on the phone is deleted here as well.
+- `update_chat` marks a chat unread; new tools `clear_chat` and `star_message`; `delete_message` can delete for you
+  only (`for`: `me`). Stars, cleared chats and messages deleted on the phone are followed here.
+- Polls: `send_poll` creates one, `get_poll` reads the votes (those received while connected).
+- `send_contact` sends a contact card; `send_file` sends stickers (`sticker`) and GIFs (`gif`).
+- Disappearing messages: a message sent to a chat with a timer carries it, and messages are removed here when their
+  time is up. View-once media is not kept. Optional “typing…” before a message goes out (off by default).
+- Groups: `join_group` (by invitation link, with a preview first), `update_group` (description, who can write, who
+  can edit the group, who can add, approval of new members), and `update_group_members` can send an invitation to
+  people who cannot be added directly (`invite`).
+- `extract_text`: transcribes a voice note (macOS 26) and reads the text in photos and PDFs, on the Mac. The text
+  is kept with the message, so search finds it.
+- `get_profile`: a person's about text and profile picture, or a group's picture.
+- `list_status` (contacts' status updates of the last 24 hours), `list_calls` (calls that rang while connected),
+  `list_channels` and `read_channel` (the channels you follow, read only).
+- Communities: `get_group` says which community a group belongs to, `list_community_groups` lists a community's
+  groups (43 tools in all).
+- The app: More settings is split into tabs (App, Numbers, Claude, Sending, Remote), and each approval asks its own
+  question (a poll, a contact card, joining a group, a group's settings, deleting for you, emptying a chat).
 
 ## 0.1.2 (2026-12-09)
 

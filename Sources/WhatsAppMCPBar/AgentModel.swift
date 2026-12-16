@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import WhatsAppMCPKit
 import WhatsAppStore
+import MPMenuBarKit
 import Observation
 import ServiceManagement
 import UserNotifications
@@ -47,6 +48,8 @@ final class AgentModel {
     @ObservationIgnored private var approvalsWatcher: DispatchSourceFileSystemObject?
     private var tasks: [Task<Void, Never>] = []
     private var notifiedApprovals = Set<UUID>()
+    /// Set by the app delegate at launch; the Settings tab toggles grouping through it.
+    @ObservationIgnored var menuBarGroup: MenuBarGroup?
     var openApprovalWindow: (() -> Void)?
     var closeApprovalWindow: (() -> Void)?
     /// Shows the settings window (a menu bar app has no menu to open it from).

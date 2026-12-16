@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The menu bar app shares one icon with the other MP Consulting menu bar apps while two or more are running
+  ([menubar-kit](https://github.com/mp-consulting/menubar-kit)). Choosing WhatsApp MCP there opens the usual panel.
+  Settings > "Share one icon with other MP Consulting apps" turns it off.
+
 ## 0.2.1 (2026-12-10)
 
 - The app in the disk image carries its own notarization ticket, so its first launch works without a connection

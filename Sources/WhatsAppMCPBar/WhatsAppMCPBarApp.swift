@@ -1,4 +1,5 @@
 import AppKit
+import MPMenuBarKit
 import SwiftUI
 import WhatsAppMCPKit
 import WhatsAppStore
@@ -9,7 +10,8 @@ struct WhatsAppMCPBarApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        MenuBarExtra {
+        // Hidden while another MP Consulting app shows the shared icon (see `MenuBarGroup`).
+        MenuBarExtra(isInserted: Binding(get: { !delegate.group.hidesOwnIcon }, set: { _ in })) {
             MenuContent(model: delegate.model)
         } label: {
             MenuBarIcon(model: delegate.model)
@@ -34,6 +36,15 @@ struct MenuBarIcon: View {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AgentModel()
+    /// The shared menu bar icon of the MP Consulting apps; this app's panel opens under it while grouped.
+    lazy var group = MenuBarGroup(member: MenuBarMember(
+        id: Bundle.main.bundleIdentifier ?? "com.mpconsulting.WhatsAppMCP",
+        name: "WhatsApp MCP", symbol: "message", order: 30
+    )) { [weak self] anchor in
+        guard let self else { return }
+        groupPanel.show(MenuContent(model: model), below: anchor)
+    }
+    private let groupPanel = MenuBarPanel()
     private var approvalPanel: NSPanel?
     private var previewWindows: [NSWindow] = []
     private var settingsWindow: NSWindow?
@@ -44,6 +55,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.closeApprovalWindow = { [weak self] in self?.approvalPanel?.orderOut(nil) }
         model.openSettings = { [weak self] in self?.showSettings() }
         model.start()
+        model.menuBarGroup = group
+        group.start()
+        syncGroup()
         if CommandLine.arguments.contains("--preview") { showPreview() }
         if let index = CommandLine.arguments.firstIndex(of: "--snapshot"), index + 1 < CommandLine.arguments.count {
             GlassRendering.offscreen = true
@@ -70,6 +84,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         NSApp.activate()
         settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Keeps this app's badge and what needs attention current in the shared menu.
+    private func syncGroup() {
+        withObservationTracking {
+            let attention = model.attention
+            group.update(
+                badge: model.pending.count,
+                problem: attention.count > 1 ? "\(attention.count) things need attention" : attention.first?.title)
+        } onChange: {
+            Task { @MainActor [weak self] in self?.syncGroup() }
+        }
     }
 
     /// A floating panel above other windows, so a send request is never missed.

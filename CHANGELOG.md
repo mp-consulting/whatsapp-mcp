@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The app always shares one menu bar icon with the other MP Consulting apps while two or more are running. The
+  switch for it is gone.
+
 ## 0.3.0 (2026-12-17)
 
 - The menu bar app shares one icon with the other MP Consulting menu bar apps while two or more are running

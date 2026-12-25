@@ -36,7 +36,7 @@ WhatsApp servers ⇄ daemon (whatsapp-mcp daemon) → chats.sqlite ← MCP serve
 
 ## Install
 
-With [Homebrew](https://brew.sh) (macOS 14 or later):
+With [Homebrew](https://brew.sh) (macOS 15 or later):
 
 ```sh
 brew install --cask mp-consulting/tap/whatsapp-mcp

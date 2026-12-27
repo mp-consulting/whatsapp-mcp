@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1 (2026-12-27)
+
+- Updating from the app no longer installs a version that needs a newer macOS than this Mac has. The next version will
+  need macOS 15: on macOS 14, install this one first.
+
 ## 0.3.0 (2026-12-17)
 
 - The menu bar app shares one icon with the other MP Consulting menu bar apps while two or more are running

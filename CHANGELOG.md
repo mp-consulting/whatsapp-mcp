@@ -4,8 +4,13 @@
 
 - The app always shares one menu bar icon with the other MP Consulting apps while two or more are running. The
   switch for it is gone.
-- **macOS 15 or later is required** (it was macOS 14): the MCP Swift SDK 1.0 needs it. 0.3.0 is the last version for
+- **macOS 15 or later is required** (it was macOS 14): the MCP Swift SDK 1.0 needs it. 0.3.1 is the last version for
   macOS 14.
+
+## 0.3.1 (2026-12-27)
+
+- Updating from the app no longer installs a version that needs a newer macOS than this Mac has. The next version will
+  need macOS 15: on macOS 14, install this one first.
 
 ## 0.3.0 (2026-12-17)
 
